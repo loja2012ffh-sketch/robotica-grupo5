@@ -1,11 +1,23 @@
-# robotica-grupoNN — UFACTORY Lite 6
+# robotica-grupo5 — UFACTORY Lite 6
 
-Projeto do grupo NN para Robótica (02000537), 2026/2027. O pacote `lite6/` é o código
-dos trabalhos (LW0–LW4 e Desafio Final); `scripts/` tem um script por experiência;
-`tests/` tem os testes unitários, que não precisam de robô.
+Projeto do grupo 5 para Robótica (02000537), 2026/2027.
 
-Todos os parâmetros (IP, home, modo reduzido, fronteira do TCP, carga) estão em
-`config/robot.yaml`. Nenhum ficheiro Python tem o IP do robô.
+| Pasta | Conteúdo |
+|---|---|
+| `lite6/` | pacote Python do grupo (SDK): `safe_session()`, `go_home()`, leitura da configuração |
+| `scripts/` | um script por experiência do LW0 (exercícios, `log_joints.py`, testes dos requisitos) |
+| `tests/` | testes unitários (pytest), sem robô |
+| `config/robot.yaml` | todos os parâmetros da célula: IP, home, modo reduzido, fronteira do TCP, carga |
+| `ros2/lite6_kinematics/` | LW1 `forward_kinematics.py` e LW2 `inverse_kinematics.py`, os ficheiros do pacote ROS 2 `lite6_kinematics` (contentor `cazevedo/robotica`) |
+| `resultados/lw1/` | CSV do `fk_check` (Gazebo e robô) e `dh_medicao/`: medições e scripts da Parte A.2 (tabela DH) |
+| `resultados/lw2/` | CSV do `ik_check` (Gazebo, robô, E.2) e do `ik_study` (E.1, E.3, E.4) |
+
+Nenhum ficheiro Python do pacote `lite6/` nem de `scripts/` tem o IP do robô: vem de
+`config/robot.yaml`.
+
+Os dois ficheiros de `ros2/` correm dentro do pacote `src/lite6_kinematics` do contentor da
+cadeira (substituem os modelos): `lab build`, depois `ros2 run lite6_kinematics fk_node` /
+`ik_node`, e os verificadores `fk_check` / `ik_check`.
 
 ## 1. Recriar o ambiente (a partir do zero)
 
