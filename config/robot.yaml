@@ -1,0 +1,36 @@
+# Parametros da celula do Lite 6. Parametros sao dados, nao codigo (LW0 parte 2, A.5):
+# nenhum script tem IPs, limites ou poses escritos no codigo; vem todos daqui.
+
+robot:
+  ip: 192.168.1.189          # robo da bancada; simulador de firmware: 127.0.0.1
+  simulator: false           # true contra o simulador de firmware (desliga check_joint_limit no cliente)
+
+# Configuracao home da celula, em graus (joint1..joint6). Postura recolhida, ferramenta
+# para baixo, a mais de 150 mm acima do plano da base.
+home_deg: [0, 30, 60, 0, 60, 0]
+
+# Modo reduzido (LW0 parte 1, par. 3, regra 4). Nao alterar sem autorizacao do docente.
+reduced_mode:
+  max_joint_speed_deg_s: 54      # 30 % de 180 deg/s
+  max_tcp_speed_mm_s: 150
+  # Fronteira do TCP que envolve a bancada, em mm no referencial da base:
+  # [x_max, x_min, y_max, y_min, z_max, z_min]
+  # MEDIR NA BANCADA e corrigir antes de usar no robo.
+  tcp_boundary_mm: [450, -200, 400, -400, 600, 60]
+
+# Carga do TCP: garra Lite 6, 284.6 g. Centro de massa em mm no referencial da flange.
+# CONFIRMAR o centro de massa no Studio (Settings -> TCP payload) antes do modo manual.
+tcp_load:
+  weight_kg: 0.2846
+  center_of_gravity_mm: [0, 0, 30]
+
+# A sensibilidade de colisao nunca e alterada pelo nosso codigo (regra 5): so e lida,
+# e a sessao recusa arrancar se estiver abaixo deste valor.
+min_collision_sensitivity: 1
+
+motion:
+  joint_speed_deg_s: 20          # velocidade dos movimentos de junta dos exercicios
+  tcp_speed_mm_s: 50
+
+logging:
+  dir: logs
