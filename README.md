@@ -1,6 +1,6 @@
 # robotica-grupo5 — UFACTORY Lite 6
 
-Projeto do grupo 5 para Robótica (02000537), 2026/2027.
+Projeto do grupo 5 para Robótica, 2026/2027.
 
 | Pasta | Conteúdo |
 |---|---|
