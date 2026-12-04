@@ -10,16 +10,19 @@ Projeto do grupo 5 para Robótica, 2026/2027.
 | `config/robot.yaml` | todos os parâmetros da célula: IP, home, modo reduzido, fronteira do TCP, carga |
 | `ros2/lite6_kinematics/` | LW1 `forward_kinematics.py` e LW2 parte 1 `inverse_kinematics.py` (método de Newton), os ficheiros do pacote ROS 2 `lite6_kinematics` (contentor `cazevedo/robotica`) |
 | `ros2/lite6_ik/` | LW2 parte 2 `inverse_kinematics.py`: cinemática inversa algébrica e seleção de solução, do pacote ROS 2 `lite6_ik` |
+| `ros2/lite6_velocity/` | LW3 `velocity_control.py`: controlo de velocidade ao longo de uma circunferência (malha aberta e fechada), do pacote ROS 2 `lite6_velocity` |
+| `scripts/lw3/` | LW3: ferramentas de medição (`lw3_regista.py` no contentor; `lw3_metricas.py`, `lw3_parteA.py`, `lw3_verifica_jacobiano.py`, `lw3_simula.py` sem ROS; `lw3_ik_segue.py` para a E.3) |
 | `resultados/lw1/` | CSV do `fk_check` (Gazebo e robô) e `dh_medicao/`: medições e scripts da Parte A.2 (tabela DH) |
 | `resultados/lw2/` | LW2 parte 1: CSV do `ik_check` (Gazebo, robô, E.2) e do `ik_study` (E.1, E.3, E.4) |
 | `resultados/lw2_parte2/` | LW2 parte 2: CSV do `ik_check` (Gazebo, `all`, S1–S4) e do `ik_study` (`count`, `wrist`) |
+| `resultados/lw3/` | LW3: registos brutos (`sim_*` Gazebo, `real_*` robô; `tentativas_robo/` as execuções no robô que levaram a `cmd_state` e `delay`) |
 
 Nenhum ficheiro Python do pacote `lite6/` nem de `scripts/` tem o IP do robô: vem de
 `config/robot.yaml`.
 
-Os ficheiros de `ros2/` correm dentro dos pacotes `src/lite6_kinematics` e `src/lite6_ik` do
+Os ficheiros de `ros2/` correm dentro dos pacotes `src/lite6_kinematics`, `src/lite6_ik` e `src/lite6_velocity` do
 contentor da cadeira (substituem os modelos): `lab build`, depois
-`ros2 run lite6_kinematics fk_node` / `ik_node` ou `ros2 run lite6_ik ik_node`, e os
+`ros2 run lite6_kinematics fk_node` / `ik_node`, `ros2 run lite6_ik ik_node` ou `ros2 run lite6_velocity vel_node`, e os
 verificadores `fk_check` / `ik_check`.
 
 ## 1. Recriar o ambiente (a partir do zero)
