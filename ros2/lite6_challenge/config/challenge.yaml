@@ -25,6 +25,22 @@ tool:
                           # the other; along x (0 deg) it wedged between the fingers and forced them open
   heading_period_deg: 180.0   # symmetry of the closed gripper about its axis
 
+session:              # FR-01 on the robot (ufactory.py); simulation: real false
+  real: false         # true on the Lite 6: safe session before every motion, Lite 6 gripper by service
+  ns: ufactory        # namespace of the xarm_api driver services (lab real)
+  service_timeout: 5.0
+  reduced_mode:       # the values of LW0 (config/robot.yaml); do not change without the teacher
+    max_joint_speed_deg_s: 54      # 30 % of 180 deg/s
+    max_tcp_speed_mm_s: 150
+    # [x_max, x_min, y_max, y_min, z_max, z_min], mm in link_base: MEASURE ON THE BENCH
+    # (the board, the bin and the reserve inside it). z is of the controller TCP (flange, or the
+    # TCP offset set in Studio): pushing, the tips are 1.5 mm over the board and the flange 83 mm,
+    # so z_min = 60 only holds with no TCP offset and the board above z = -20 mm in link_base
+    tcp_boundary_mm: [450, -200, 400, -400, 600, 60]
+  tcp_load:           # Lite 6 gripper, 284.6 g; centre of mass in the flange frame, mm
+    weight_kg: 0.2846
+    center_of_gravity_mm: [0, 0, 30]
+
 gripper:              # simulation: trajectory controller of the Lite gripper (add_gripper:=true)
   topic: /lite_gripper_traj_controller/joint_trajectory
   joint: finger_joint1
@@ -35,6 +51,7 @@ gripper:              # simulation: trajectory controller of the Lite gripper (a
   required: true      # src/xarm_controller adds the missing lite_gripper_traj_controller configuration
   sim_attach: true    # simulation only: hold the piece with a fixed joint (sim_attach.py); false on the robot
   sim_attach_radius: 0.006   # m, the piece attached is the one this close to the tips (horizontally)
+  real_time: 1.0      # s, robot: wait after open/close_lite6_gripper (pneumatic, no feedback)
 
 piece:
   radius: 0.012       # disc base, diameter 24 mm
@@ -88,7 +105,8 @@ motion:
   dt: 0.02            # s, sampling of the planned motion
 
 limits:
-  qdot_max: 1.0       # rad/s, largest joint speed of a planned motion
+  qdot_max: 0.70      # rad/s, largest joint speed of a planned motion: < 80 % of the reduced-mode
+                      # cap (54 deg/s = 0.94 rad/s), PR-09
   sigma_min: 0.0      # smallest singular value of J allowed along a motion (FR-09); 0 = only reported.
                       # With the tool vertical every descent on ranks 1-4 crosses q5 = 0 (wrist
                       # alignment) with q4 fixed: sigma -> 0 but the joint speeds stay bounded (qdot_max).

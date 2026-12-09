@@ -1,6 +1,7 @@
 """Challenge node: runs one command on the arm (simulation or robot) and exits.
 
-    ros2 run lite6_challenge challenge home              # FR-01: go to the home configuration
+    ros2 run lite6_challenge challenge home              # FR-01: (robot: safe session) and home
+    ros2 run lite6_challenge challenge session           # FR-01 on the robot: the safe session only
     ros2 run lite6_challenge challenge slide c3 d4       # P1: push the piece on c3 to d4, back home
     ros2 run lite6_challenge challenge gripper close     # or open
     ros2 run lite6_challenge challenge capture c3 e5 [g7 ...] [--promote]   # P2 chain + P3
@@ -15,6 +16,9 @@ Parameters (--ros-args -p name:=value):
     config    path of the configuration file (default: the installed challenge.yaml)
     dry_run   true: plan, check and log, but send nothing to the arm
     log_dir   where the logs go (default ~/shared/challenge/registos)
+
+On the robot (session.real: true) every command that moves opens the safe session first
+(ufactory.py, FR-01) and the gripper is the Lite 6 gripper of the xarm_api driver.
 
 Stop (FR-10): Ctrl+C, or from another terminal
     ros2 topic pub --once /challenge/stop std_msgs/msg/Empty {}
@@ -43,6 +47,7 @@ from .geometry import Board, config_path, load_config
 from .motion import (Plan, capture_transfers, home_q, manipulation_steps, plan_goto, plan_slide,
                      plan_steps, promotion_transfers, slide_clearance, tcp_from_q)
 from .rules import Game
+from .ufactory import SessionError, UFactory
 
 JOINT_NAMES = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'joint6']
 TRAJECTORY_TOPIC = '/lite6_traj_controller/joint_trajectory'
@@ -78,8 +83,12 @@ class ChallengeNode(Node):
         self.create_subscription(JointState, '/joint_states', self.on_joint_state, 50)
         self.create_subscription(Empty, '/challenge/stop', self.on_stop, 10)
         self.sim = None                 # simulated grasp (Gazebo): sim_attach.py
+        self.uf = None                  # real robot: services of the xarm_api driver (ufactory.py)
+        self.real = bool(self.cfg['session'].get('real', False))
         g = self.cfg['gripper']
-        if g.get('sim_attach', False) and not self.dry_run:
+        if self.real and not self.dry_run:
+            self.uf = UFactory(self, self.cfg)
+        elif g.get('sim_attach', False) and not self.dry_run:
             try:
                 from .sim_attach import SimAttach
                 self.sim = SimAttach(self.get_logger(), float(self.cfg['tool']['length']),
@@ -88,7 +97,19 @@ class ChallengeNode(Node):
                 self.get_logger().error(f'simulated grasp not available: {e}')
         self.get_logger().info(f'config {self.cfg_file}; board residual '
                                f'{np.round(self.board.residual * 1000, 2).tolist()} mm'
+                               + ('; REAL ROBOT' if self.real else '; simulation')
                                + ('; DRY RUN' if self.dry_run else ''))
+
+    def open_session(self):
+        """FR-01 on the robot; nothing to do in simulation or in a dry run."""
+        if self.uf is None:
+            return True
+        try:
+            self.uf.open()
+            return True
+        except SessionError as e:
+            self.get_logger().error(f'SAFE SESSION FAILED, nothing moves: {e}')
+            return False
 
     def now(self):
         """Node clock: simulation time with -p use_sim_time:=true (Gazebo slower than real time)."""
@@ -158,6 +179,14 @@ class ChallengeNode(Node):
         target = float(g['closed'] if close else g['open'])
         if self.dry_run:
             return True
+        if self.uf is not None:         # Lite 6 gripper: no finger feedback, a missed peg is not detected
+            try:
+                ok = self.uf.gripper(close)
+            except SessionError as e:
+                self.get_logger().error(f'gripper: {e}')
+                return False
+            self.get_logger().info(f'gripper {"closed" if close else "open"}' + ('' if ok else f': {self.uf.fault()}'))
+            return ok
         if self.gripper_pub.get_subscription_count() == 0:
             if not g.get('required', True):
                 self.get_logger().warn(f'no gripper controller on {g["topic"]}: fingers left as they are')
@@ -211,6 +240,8 @@ class ChallengeNode(Node):
             if not ok or self.stopped:
                 self.get_logger().error(f'{name}: aborted at step {k} ({kind})')
                 if not self.stopped:                  # FR-09: retreat to home
+                    if self.uf is not None and self.uf.fault() and not self.open_session():
+                        return False                  # the controller refuses: stays where it is
                     self.gripper(False)
                     self.execute(self.joint_plan(home_q(self.board, self.cfg)), 'abort home')
                 return False
@@ -239,6 +270,12 @@ class ChallengeNode(Node):
                 if self.stopped:
                     self.hold()
                     outcome = 'stopped'
+                    break
+                fault = self.uf.fault() if self.uf is not None else None
+                if fault:                               # FR-09: controller error during the motion
+                    self.hold()
+                    outcome = f'fault: {fault}'
+                    self.get_logger().error(f'{name}: {fault}')
                     break
                 # FR-09: carrying a piece, fingers closing below the peg = the piece slipped out
                 if carrying and not self.sim and self.finger is not None and self.finger < float(self.cfg['gripper']['empty_below']):
@@ -330,6 +367,13 @@ class ChallengeNode(Node):
                 for t, q, fg in meas:
                     finger = '' if fg is None else f'{fg:.6f}'
                     f.write(f'{t:.4f},' + ','.join(f'{v:.6f}' for v in q) + f',{finger}\n')
+        if self.uf is not None:          # controller codes of this command (T-14)
+            st = self.uf.state
+            calls = ' '.join(f'{n}:{r}' for n, _, r in self.uf.calls)
+            reason = (reason + ' ' if reason else '') + (
+                f'[controller err={st.err} warn={st.warn} state={st.state} mode={st.mode}; {calls}]'
+                if st is not None else f'[no robot_states; {calls}]')
+            self.uf.calls = []
         summary = os.path.join(self.log_dir, 'moves.csv')
         new = not os.path.exists(summary)
         with open(summary, 'a', encoding='utf-8') as f:
@@ -425,6 +469,10 @@ def main(args=None):
             code = game_command(node, argv[1:])
         elif not node.wait_ready():
             pass
+        elif argv[0] not in ('where',) and not node.open_session():     # FR-01 before any motion
+            pass
+        elif argv[0] == 'session':
+            code = 0
         elif argv[0] == 'where':
             T = tcp_from_q(node.q, node.cfg)
             p_b = (np.linalg.inv(node.board.T) @ T)[:3, 3]

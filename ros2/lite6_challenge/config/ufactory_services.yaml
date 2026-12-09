@@ -1,0 +1,17 @@
+# Driver services the challenge needs on the robot and xarm_api leaves off by default.
+#   lab real <ip> extra_robot_api_params_path:=$(ros2 pkg prefix lite6_challenge)/share/lite6_challenge/config/ufactory_services.yaml
+ufactory_driver:
+  ros__parameters:
+    services:
+      open_lite6_gripper: true
+      close_lite6_gripper: true
+      stop_lite6_gripper: true
+      get_state: true
+      get_err_warn_code: true
+      get_reduced_mode: true
+      set_reduced_mode: true
+      set_fence_mode: true
+      set_reduced_tcp_boundary: true
+      set_reduced_max_tcp_speed: true
+      set_reduced_max_joint_speed: true
+      set_tcp_load: true
