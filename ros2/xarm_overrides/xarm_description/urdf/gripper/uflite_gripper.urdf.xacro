@@ -1,0 +1,120 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://ros.org/wiki/xacro" name="uflite_gripper">
+  <xacro:macro name="uflite_gripper_urdf" params="prefix:='' attach_to:='' attach_xyz:='0 0 0' attach_rpy:='0 0 0' gripper_version:='G1' ">
+
+    <xacro:property name="name_suffix" value=""/>
+    <xacro:if value="${mesh_suffix == 'dae'}">
+      <xacro:if value="${gripper_version == 'G2' or gripper_version == 'g2'}">
+        <xacro:property name="name_suffix" value="_g2"/>
+      </xacro:if>
+    </xacro:if>
+
+    <xacro:unless value="${attach_to == ''}">
+      <joint name="${prefix}gripper_fix" type="fixed">
+        <parent link="${attach_to}"/>
+        <child link="${prefix}uflite_gripper_link"/>
+        <origin xyz="${attach_xyz}" rpy="${attach_rpy}"/>
+      </joint>
+    </xacro:unless>
+    
+    <link name="${prefix}uflite_gripper_link">
+      <inertial>
+        <origin xyz="0.0 0.0 0.030" rpy="0 0 0" />
+        <mass value="0.25" />
+        <inertia
+          ixx="0.00047106" ixy="3.9292E-07" ixz="2.6537E-06"
+          iyy="0.00033072" iyz="-1.0975E-05" izz="0.00025642" />
+      </inertial>
+      <xacro:common_link_visual 
+        mesh_filename="gripper/lite/visual/shell"  
+        origin_xyz="0 0 0" 
+        origin_rpy="0 0 0"
+        material_name="${prefix}White" />
+      <!-- group 5: primitives instead of the shell mesh (see the fingers below): flange disc + body,
+           measured from shell.stl; the body ends 24.4 mm above the finger tips. -->
+      <collision name="shell_flange">
+        <origin xyz="0 0 0.002" rpy="0 0 0" />
+        <geometry><cylinder radius="0.0388" length="0.004" /></geometry>
+      </collision>
+      <collision name="shell_body">
+        <origin xyz="0 0 0.03035" rpy="0 0 0" />
+        <geometry><box size="0.052 0.075 0.0527" /></geometry>
+      </collision>
+    </link>
+
+    <link name="${prefix}uflite_finger1">
+      <inertial>
+        <origin xyz="0.0 0.01 0.0086" rpy="0 0 0" />
+        <mass value="0.0163" />
+        <inertia
+          ixx="1.425E-06" ixy="0.0" ixz="0.0"
+          iyy="1.63E-06" iyz="-3.1E-07" izz="8.63E-07" />
+      </inertial>
+      <xacro:common_link_visual 
+        mesh_filename="gripper/lite/visual/finger1${name_suffix}"  
+        origin_xyz="0 0 0" 
+        origin_rpy="0 0 0"
+        material_name="${prefix}White" />
+      <!-- group 5: boxes instead of the finger1 mesh (Gazebo bullet-featherstone handles mesh contacts
+           badly: ~7 mm contact margin, pieces kicked and spun). Same shape as the mesh, closed finger. -->
+      <collision name="finger1_body">
+        <origin xyz="0 0.0078 0.00215" rpy="0 0 0" />
+        <geometry><box size="0.020 0.0156 0.0097" /></geometry>
+      </collision>
+      <collision name="finger1_pad">
+        <origin xyz="0 0.0133 0.0169" rpy="0 0 0" />
+        <geometry><box size="0.020 0.0042 0.0198" /></geometry>
+      </collision>
+    </link>
+    <joint name="${prefix}finger_joint1" type="prismatic">
+      <origin xyz="0 0 0.0543" rpy="0 0 0" />
+      <parent link="${prefix}uflite_gripper_link" />
+      <child link="${prefix}uflite_finger1" />
+      <axis xyz="0 1 0" />
+      <limit effort="20" lower="0" upper="0.0089" velocity="2"/>  <!-- group 5: 5 N in upstream; 20 N so the simulated grip holds -->
+    </joint>
+
+    <link name="${prefix}uflite_finger2">
+      <inertial>
+        <origin xyz="0.0 -0.01 0.0086" rpy="0 0 0" />
+        <mass value="0.0163" />
+        <inertia
+          ixx="1.425E-06" ixy="0.0" ixz="0.0"
+          iyy="1.63E-06" iyz="3.1E-07" izz="8.63E-07" />
+      </inertial>
+      <xacro:common_link_visual 
+        mesh_filename="gripper/lite/visual/finger2${name_suffix}"  
+        origin_xyz="0 0 0" 
+        origin_rpy="0 0 0"
+        material_name="${prefix}White" />
+      <!-- group 5: boxes instead of the finger2 mesh (Gazebo bullet-featherstone handles mesh contacts
+           badly: ~7 mm contact margin, pieces kicked and spun). Same shape as the mesh, closed finger. -->
+      <collision name="finger2_body">
+        <origin xyz="0 -0.0078 0.00215" rpy="0 0 0" />
+        <geometry><box size="0.020 0.0156 0.0097" /></geometry>
+      </collision>
+      <collision name="finger2_pad">
+        <origin xyz="0 -0.0133 0.0169" rpy="0 0 0" />
+        <geometry><box size="0.020 0.0042 0.0198" /></geometry>
+      </collision>
+    </link>
+    <joint name="${prefix}finger_joint2" type="prismatic">
+      <origin xyz="0 0 0.0543" rpy="0 0 0" />
+      <parent link="${prefix}uflite_gripper_link" />
+      <child link="${prefix}uflite_finger2" />
+      <axis xyz="0 -1 0" />
+      <limit effort="20" lower="0" upper="0.0089" velocity="2"/>  <!-- group 5: 5 N in upstream; 20 N so the simulated grip holds -->
+      <mimic joint="${prefix}finger_joint1" multiplier="1" offset="0"/>
+    </joint>
+
+    <link name="${prefix}link_tcp" />
+
+    <joint name="${prefix}joint_tcp" type="fixed">
+      <origin xyz="0 0 0.0836" rpy="0 0 0" />
+      <parent link="${prefix}uflite_gripper_link" />
+      <child link="${prefix}link_tcp" />
+    </joint>
+
+  </xacro:macro>
+
+</robot>

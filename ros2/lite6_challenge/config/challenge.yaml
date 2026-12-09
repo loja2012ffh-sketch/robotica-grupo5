@@ -1,0 +1,98 @@
+# Challenge configuration, group 5. Every value the challenge says is configurable
+# lives here (FR-04: v_peak and v_contact are not constants in the code).
+# Lengths in metres, speeds in m/s, angles in degrees unless the name says otherwise.
+
+velocity:
+  v_peak: 0.10        # peak TCP speed in free motion (transit, ascend, return)
+  v_descent: 0.03     # speed at the end of the transit, start of the descent behind the piece
+  v_contact: 0.005    # speed of the final approach segment, until contact (FR-04)
+  v_slide: 0.010      # largest speed while the piece is pushed (20 mm/s: in the simulation the piece glides on, 4-7 mm)
+  accel: 0.20         # m/s^2, acceleration of every speed profile
+
+heights:              # TCP (tip of the closed gripper) above the playing surface
+  h_push: 0.0015      # low on the disc base: the piece (centre of mass at 8 mm) tips and spins when pushed
+                      # higher (simulation: 4 mm gave 0-30 mm errors, 1.5 mm gives <= 2.6 mm in 8 of 9)
+  h_transit: 0.050    # clear of every piece (25 mm tall) when travelling empty
+  h_fly: 0.060        # P2: carried piece bottom at h_fly - h_grasp = 59 mm, 34 mm over a captured piece (PR-07: >= 10)
+
+tool:
+  length: 0.0811      # flange {6} to the finger tips along z6 (link_tcp is 0.0836, the tips end 2.5 mm above it)
+  half_x: 0.010           # closed fingers, half their size along the tool x axis (20 mm)
+  half_y: 0.0156          # closed fingers, half their size along the tool y axis, the closing axis (31.2 mm)
+  margin: 0.0             # contact margin of the fingers (with the finger meshes, bullet-featherstone kept them
+                          # ~7 mm off; xarm_description now gives the fingers box collisions)
+  push_yaw_deg: 90.0      # push along the closing axis (tool y): the piece presses one finger against
+                          # the other; along x (0 deg) it wedged between the fingers and forced them open
+  heading_period_deg: 180.0   # symmetry of the closed gripper about its axis
+
+gripper:              # simulation: trajectory controller of the Lite gripper (add_gripper:=true)
+  topic: /lite_gripper_traj_controller/joint_trajectory
+  joint: finger_joint1
+  closed: 0.0         # m, fingers together: 20 mm along the tool x axis, 31 mm along y
+  open: 0.0088        # m, each finger 8.8 mm out: 17.6 mm between them
+  time: 1.0           # s
+  empty_below: 0.002  # m: closed below this, there is no peg between the fingers (on the peg: 3.8-5.5)
+  required: true      # src/xarm_controller adds the missing lite_gripper_traj_controller configuration
+  sim_attach: true    # simulation only: hold the piece with a fixed joint (sim_attach.py); false on the robot
+  sim_attach_radius: 0.006   # m, the piece attached is the one this close to the tips (horizontally)
+
+piece:
+  radius: 0.012       # disc base, diameter 24 mm
+  base_height: 0.010
+  height: 0.025       # base 10 mm + peg 15 mm
+
+grasp:                # P2 / P3 (TCP = finger tips)
+  h_grasp: 0.001      # tips 1 mm over the board, around the disc base (open 20 mm, closed 16.7 mm from the axis);
+                      # the solid upper part of the fingers (19.8 mm over the tips) closes on the peg (to 25 mm)
+  gap: 0.005          # final approach segment of every vertical descent that ends in contact
+  place_lift: 0.003   # release 3 mm above the board: the piece is not pressed into it (1 mm: the arm stalled in Gazebo)
+
+push:
+  gap: 0.003          # standoff behind the piece: length of the final approach segment
+  retract: 0.010      # back off along the push line after the slide
+  overtravel: 0.0     # the slide ends this much further than the destination (calibration of P1)
+
+board:
+  square: 0.030
+  # Touched reference points (FR-02), corners of the 240 mm playing area, in link_base.
+  # Gazebo board: centre 0.24 m in front of the base. z from touching the board with the
+  # finger tips (simulation: the board surface, z = 0.004 in link_base; the 6.7 mm seen before was the mesh margin).
+  # On the real robot replace them with the points touched with the TCP.
+  touch_points:
+    a1: [0.120,  0.120, 0.0040]
+    h1: [0.120, -0.120, 0.0040]
+    a8: [0.360,  0.120, 0.0040]
+  # Off-board places, in the board frame (x, y), on the playing surface.
+  reserve:              # dama pieces for promotions, one row per colour (P3)
+    w:
+      - [-0.060, -0.165]
+      - [-0.030, -0.165]
+      - [ 0.000, -0.165]
+      - [ 0.030, -0.165]
+    b:
+      - [ 0.060, -0.165]
+      - [ 0.090, -0.165]
+      - [ 0.060, -0.195]
+      - [ 0.090, -0.195]
+  bin: [-0.060, 0.170]  # first slot of the capture bin; slots every bin_pitch along x, then y
+  bin_pitch: 0.030
+  bin_columns: 5
+
+home:                 # FR-01: TCP above the centre of the board, tool vertical
+  xy: [0.0, 0.0]      # board frame
+  h: 0.150
+  heading_deg: 0.0
+  q_seed_deg: [0.0, 10.0, 45.0, 0.0, 35.0, 0.0]   # picks the arm configuration (elbow up, wrist not flipped)
+
+motion:
+  dt: 0.02            # s, sampling of the planned motion
+
+limits:
+  qdot_max: 1.0       # rad/s, largest joint speed of a planned motion
+  sigma_min: 0.0      # smallest singular value of J allowed along a motion (FR-09); 0 = only reported.
+                      # With the tool vertical every descent on ranks 1-4 crosses q5 = 0 (wrist
+                      # alignment) with q4 fixed: sigma -> 0 but the joint speeds stay bounded (qdot_max).
+
+game:
+  file: ~/shared/challenge/game.json
+  clearance: 0.001    # P1 is used only if the fingers pass this far from every other disc; else pick and place

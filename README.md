@@ -16,6 +16,9 @@ Projeto do grupo 5 para Robótica, 2026/2027.
 | `resultados/lw2/` | LW2 parte 1: CSV do `ik_check` (Gazebo, robô, E.2) e do `ik_study` (E.1, E.3, E.4) |
 | `resultados/lw2_parte2/` | LW2 parte 2: CSV do `ik_check` (Gazebo, `all`, S1–S4) e do `ik_study` (`count`, `wrist`) |
 | `resultados/lw3/` | LW3: registos brutos (`sim_*` Gazebo, `real_*` robô; `tentativas_robo/` as execuções no robô que levaram a `cmd_state` e `delay`) |
+| `ros2/lite6_challenge/` | Desafio final (damas): pacote ROS 2 completo `lite6_challenge` — geometria do tabuleiro (FR-02), primitivas P1 deslizar / P2 pegar / P3 remover (FR-03 a FR-06), lei de velocidade (FR-04), regras e jogo (FR-08), registos e paragem (FR-10); parâmetros em `config/challenge.yaml` |
+| `ros2/xarm_overrides/` | ficheiros alterados de `xarm_description` e `xarm_controller` para a simulação do desafio (garra Lite, colisões, pega simulada); ver o `README.md` lá dentro |
+| `scripts/challenge/` | `grasp_campaign.sh`: campanha de transferências no Gazebo (PR-01, PR-02, PR-07) |
 
 Nenhum ficheiro Python do pacote `lite6/` nem de `scripts/` tem o IP do robô: vem de
 `config/robot.yaml`.

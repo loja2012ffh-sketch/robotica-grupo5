@@ -1,0 +1,21 @@
+# LAB ADDITION (group 5): xarm_ros2 has no controller configuration for the Lite 6 gripper, so
+# add_gripper:=true failed with "The 'type' param was not defined for 'lite_gripper_traj_controller'".
+# Same form as xarm_gripper_controllers.yaml; the joint is finger_joint1 (finger_joint2 mimics it).
+controller_manager:
+  ros__parameters:
+    lite_gripper_traj_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+lite_gripper_traj_controller:
+  ros__parameters:
+    command_interfaces:
+      - position
+    state_interfaces:
+      - position
+      - velocity
+    joints:
+      - finger_joint1
+    allow_partial_joints_goal: false
+    constraints:
+      stopped_velocity_tolerance: 0.0
+      goal_time: 0.0

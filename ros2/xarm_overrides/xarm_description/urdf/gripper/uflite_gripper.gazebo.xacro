@@ -1,0 +1,98 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://ros.org/wiki/xacro">
+
+  <!-- from mimic_joint_gazebo_tutorial by @mintar, refer: https://github.com/mintar/mimic_joint_gazebo_tutorial -->
+  <xacro:macro name="mimic_joint_plugin_gazebo" params="name_prefix following_joint mimic_joint has_pid:=false multiplier:=1.0 offset:=0 sensitiveness:=0.0 max_effort:=1.0 robot_namespace:=''">
+    <!-- ros2 -->
+    <xacro:if value="${is_ros2}"> 
+      <xacro:property name="filename" value="libgazebo_mimic_joint_plugin.so" />
+    </xacro:if>
+    <!-- ros1 -->
+    <xacro:unless value="${is_ros2}">
+      <xacro:property name="filename" value="libroboticsgroup_gazebo_mimic_joint_plugin.so" />
+      <!-- <xacro:property name="filename" value="libroboticsgroup_upatras_gazebo_mimic_joint_plugin.so" /> -->
+    </xacro:unless>
+    <gazebo>
+      <plugin name="${name_prefix}mimic_joint_plugin" filename="${filename}">
+        <joint>${following_joint}</joint>
+        <mimicJoint>${mimic_joint}</mimicJoint>
+        <xacro:if value="${has_pid}">                     <!-- if set to true, PID parameters from "/gazebo_ros_control/pid_gains/${mimic_joint}" are loaded -->
+          <hasPID />
+        </xacro:if>
+        <multiplier>${multiplier}</multiplier>
+        <offset>${offset}</offset>
+        <sensitiveness>${sensitiveness}</sensitiveness>   <!-- if absolute difference between setpoint and process value is below this threshold, do nothing; 0.0 = disable [rad] -->
+        <maxEffort>${max_effort}</maxEffort>              <!-- only taken into account if has_pid:=true [Nm] -->
+        <xacro:if value="${not is_ros2 and robot_namespace != ''}">
+          <robotNamespace>($robot_namespace)</robotNamespace>
+        </xacro:if>
+      </plugin>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:macro name="uflite_gazebo_grasp_fix" params="prefix:='' arm_name:='lite_gripper' palm_link:='link_base'">
+    <gazebo>
+      <plugin name="gazebo_grasp_fix" filename="libgazebo_grasp_fix.so">
+        <arm>
+          <arm_name>${arm_name}</arm_name>
+          <palm_link>${palm_link}</palm_link>
+          <gripper_link>${prefix}uflite_finger1</gripper_link>
+          <gripper_link>${prefix}uflite_finger2</gripper_link>
+        </arm>
+        <forces_angle_tolerance>100</forces_angle_tolerance>
+        <update_rate>10</update_rate>
+        <grip_count_threshold>2</grip_count_threshold>
+        <max_grip_count>3</max_grip_count>
+        <release_tolerance>0.0198</release_tolerance>
+        <disable_collisions_on_attach>false</disable_collisions_on_attach>
+        <contact_topic>__default_topic__</contact_topic>
+      </plugin>
+    </gazebo>
+  </xacro:macro>
+
+  <!-- group 5: simulated grasp. One DetachableJoint per draughts piece: the gripper holds a piece
+       with a fixed joint between attach and detach (gz.msgs.Empty on /g5/attach/<model> and
+       /g5/detach/<model>). The Gazebo contact grip of the Lite gripper on the peg is not reliable
+       (bullet-featherstone). The plugin attaches on load: lite6_challenge detaches all at start. -->
+  <xacro:property name="g5_pieces" value="${['white_a1','white_c1','white_e1','white_g1','white_b2','white_d2','white_f2','white_h2','white_a3','white_c3','white_e3','white_g3','black_b6','black_d6','black_f6','black_h6','black_a7','black_c7','black_e7','black_g7','black_b8','black_d8','black_f8','black_h8']}" />
+  <xacro:macro name="g5_piece_attach" params="prefix pieces">
+    <xacro:if value="${len(pieces) > 0}">
+      <gazebo>
+        <plugin filename="gz-sim-detachable-joint-system" name="gz::sim::systems::DetachableJoint">
+          <parent_link>${prefix}link6</parent_link>  <!-- the gripper link is merged into link6 (fixed joint) -->
+          <child_model>${pieces[0]}</child_model>
+          <child_link>piece</child_link>
+          <attach_topic>/g5/attach/${pieces[0]}</attach_topic>
+          <detach_topic>/g5/detach/${pieces[0]}</detach_topic>
+          <suppress_child_warning>true</suppress_child_warning>
+        </plugin>
+      </gazebo>
+      <xacro:g5_piece_attach prefix="${prefix}" pieces="${pieces[1:]}" />
+    </xacro:if>
+  </xacro:macro>
+
+  <xacro:macro name="uflite_gripper_gazebo" params="prefix">
+
+    <gazebo reference="${prefix}uflite_gripper_link">
+      <selfCollide>false</selfCollide>
+    </gazebo>
+
+    <xacro:g5_piece_attach prefix="${prefix}" pieces="${g5_pieces}" />
+
+    <gazebo reference="${prefix}uflite_finger1">
+      <selfCollide>false</selfCollide>
+      <!-- group 5: grip the piece's peg (the box fingers only reach its top ~5 mm) -->
+      <mu1>2.0</mu1>
+      <mu2>2.0</mu2>
+    </gazebo>
+
+    <gazebo reference="${prefix}uflite_finger2">
+      <selfCollide>false</selfCollide>
+      <!-- group 5: grip the piece's peg (the box fingers only reach its top ~5 mm) -->
+      <mu1>2.0</mu1>
+      <mu2>2.0</mu2>
+    </gazebo>
+
+  </xacro:macro>
+
+</robot>
