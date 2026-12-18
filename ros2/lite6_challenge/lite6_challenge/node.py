@@ -7,12 +7,18 @@
     ros2 run lite6_challenge challenge game show
     ros2 run lite6_challenge challenge game opponent b2  # validate and record the opponent's mark
     ros2 run lite6_challenge challenge game robot [b2]   # the robot plays (its own choice if no cell)
+    ros2 run lite6_challenge challenge game turn b2      # T-06: opponent's b2, then the robot's reply,
+                                                         # timed from the input to home (PR-06)
     ros2 run lite6_challenge challenge gripper close     # or open
     ros2 run lite6_challenge challenge singular          # T-08 b: a motion towards the wrist alignment,
                                                          # stopped before mu_min (FR-07), then home
     ros2 run lite6_challenge challenge goto b2 0.030     # TCP 30 mm above b2 (or x1, or X,Y in {B}), stays
+    ros2 run lite6_challenge challenge enable            # FR-08: re-enable after a stop (nothing moves before)
+    ros2 run lite6_challenge challenge putdown x2        # after a stop in flight: put the held mark down there
     ros2 run lite6_challenge challenge where             # TCP now, in link_base and in the board frame
                                                          # (to read the touched points of FR-02)
+    ros2 run lite6_challenge challenge where k1          # T-01: error of the TCP now against point k1
+    ros2 run lite6_challenge challenge touch k1          # T-01: the system touches k1 and reports the error
 Parameters (--ros-args -p name:=value):
     config    path of the configuration file (default: the installed challenge.yaml)
     dry_run   true: plan, check and log, but send nothing to the arm
@@ -23,7 +29,8 @@ On the robot (session.real: true) every command that moves opens the safe sessio
 
 Stop (FR-08): Ctrl+C, or from another terminal
     ros2 topic pub --once /challenge/stop std_msgs/msg/Empty {}
-holds the arm where it is and ends the command.
+holds the arm where it is, ends the command and latches the stop (config stop.file; on the robot also
+set_state(4)): every command that moves is refused until  challenge enable.
 
 The plan is checked before anything moves (motion.plan_segments: reach, joint ranges,
 joint speed, singular values) and is sent as one JointTrajectory sampled every dt,
@@ -45,8 +52,8 @@ from std_msgs.msg import Empty
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .geometry import Board, config_path, load_config
-from .motion import (Plan, home_q, place_steps, plan_goto, plan_segments, plan_steps,
-                     singular_test_segments, tcp_from_q)
+from .motion import (Plan, Segment, home_in_board, home_q, place_steps, plan_goto, plan_segments,
+                     plan_steps, singular_test_segments, tcp_from_q)
 from .rules import Game
 from .ufactory import SessionError, UFactory
 
@@ -76,6 +83,9 @@ class ChallengeNode(Node):
 
         self.q = None
         self.stopped = False
+        self.t_stop = None              # node clock when the stop arrived (FR-08: stop time)
+        self.stop_file = os.path.expanduser(self.cfg['stop']['file'])
+        self.t_start_wall = None        # wall time when the logged motion started
         self.recording = None           # list of (t, q) while a motion runs
         self.t0 = 0.0
         self.traj_pub = self.create_publisher(JointTrajectory, TRAJECTORY_TOPIC, 10)
@@ -93,8 +103,42 @@ class ChallengeNode(Node):
                                + ('; REAL ROBOT' if self.real else '; simulation')
                                + ('; DRY RUN' if self.dry_run else ''))
 
+    # --- stop latch (FR-08) -------------------------------------------------------
+    def latched(self):
+        """Reason of a stop still in force, or None: nothing moves until `challenge enable`."""
+        if not os.path.exists(self.stop_file):
+            return None
+        with open(self.stop_file, encoding='utf-8') as f:
+            return f.read().strip() or 'stopped'
+
+    def latch(self, reason):
+        os.makedirs(os.path.dirname(self.stop_file), exist_ok=True)
+        with open(self.stop_file, 'w', encoding='utf-8') as f:
+            f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {reason}\n')
+        if self.uf is not None:          # the controller itself refuses motion until set_state(0)
+            try:
+                from xarm_msgs.srv import SetInt16
+                self.uf.call('set_state', SetInt16, check=False, data=4)
+            except Exception as e:
+                self.get_logger().error(f'set_state(4) not sent: {e}')
+
+    def enable(self):
+        """Clear the stop latch (the operator's explicit re-enable) and open the session."""
+        why = self.latched()
+        if why:
+            os.remove(self.stop_file)
+            self.get_logger().warn(f'RE-ENABLED (was: {why})')
+            self.log('enable', Plan(), [], 'enabled', f'was: {why}')
+        else:
+            self.get_logger().info('not stopped: nothing to re-enable')
+        return self.open_session()
+
     def open_session(self):
-        """FR-01 on the robot; nothing to do in simulation or in a dry run."""
+        """FR-01 on the robot (nothing to do in simulation or in a dry run); refused while stopped."""
+        why = self.latched()
+        if why:
+            self.get_logger().error(f'STOPPED ({why}): nothing moves until  challenge enable')
+            return False
         if self.uf is None:
             return True
         try:
@@ -122,6 +166,8 @@ class ChallengeNode(Node):
 
     def on_stop(self, _msg):
         self.get_logger().warn('STOP received')
+        if not self.stopped:
+            self.t_stop = self.now()
         self.stopped = True
 
     # --- arm -------------------------------------------------------------------
@@ -207,6 +253,48 @@ class ChallengeNode(Node):
             return False
         return True
 
+    def stop_and_measure(self, why):
+        """Hold, latch the stop (FR-08) and measure the time from the stop command to zero motion:
+        the first instant after which no joint moves more than 0.03 deg for 0.2 s."""
+        self.hold()
+        self.latch(why)
+        t_cmd = self.t_stop if self.t_stop is not None else self.now()
+        own = [(self.now(), self.q.copy())]
+        end = self.now() + 3.0
+        try:
+            while self.now() < end:
+                rclpy.spin_once(self, timeout_sec=0.02)
+                own.append((self.now(), self.q.copy()))
+                if self.recording:       # the samples since the stop command, also those before the hold
+                    samples = [(t + self.t0, q) for t, q, _ in self.recording if t + self.t0 >= t_cmd - 1e-3]
+                else:
+                    samples = own
+                if not samples:
+                    continue
+                t_last = samples[-1][0]
+                for k, (tk, qk) in enumerate(samples):
+                    if t_last - tk < 0.2:
+                        break
+                    window = [q for t, q in samples[k:]]
+                    if max(float(np.max(np.abs(q - qk))) for q in window) < math.radians(0.03):
+                        travel = np.linalg.norm(tcp_from_q(qk, self.cfg)[:3, 3]
+                                                - tcp_from_q(samples[0][1], self.cfg)[:3, 3])
+                        self.stop_travel = travel
+                        self.get_logger().warn(f'stop: {len(samples)} samples since the command, '
+                                               f'TCP travelled {travel * 1000:.1f} mm after it')
+                        return max(0.0, tk - t_cmd)
+        except Exception:
+            pass
+        return float('nan')
+
+    def holding(self):
+        """Simulation: a mark between the closed fingers (after a stop in flight). The robot's
+        gripper has no feedback: None."""
+        if self.uf is not None or self.finger is None:
+            return None
+        g = self.cfg['gripper']
+        return float(g['empty_below']) < self.finger < float(g['open']) - 0.001
+
     def run_steps(self, board_steps, name):
         """Execute planned steps (('move', Plan) / ('grip', 'open'|'close')); abort to home on a fault."""
         carrying = False
@@ -216,17 +304,24 @@ class ChallengeNode(Node):
                 carrying = ok and arg == 'close'
             else:
                 ok = self.execute(arg, f'{name} [{k}]', carrying=carrying)
+            if self.stopped and not self.latched():     # stopped during a gripper step
+                self.hold()
+                self.latch('operator stop during ' + name)
+                print('STOP: received during a gripper step (arm still); nothing moves until  challenge enable',
+                      flush=True)
             if not ok or self.stopped:
                 self.get_logger().error(f'{name}: aborted at step {k} ({kind})')
                 if not self.stopped:                  # FR-07: retreat to home
+                    t_fault = self.now()
                     if self.uf is not None and self.uf.fault() and not self.open_session():
                         return False                  # the controller refuses: stays where it is
                     self.gripper(False)
-                    self.execute(self.joint_plan(home_q(self.board, self.cfg)), 'abort home')
+                    if self.go_home('abort home', note_fn=lambda: f'recovery {self.now() - t_fault:.1f} s'):
+                        print(f'RECOVERED: home {self.now() - t_fault:.1f} s after the fault', flush=True)
                 return False
         return True
 
-    def execute(self, plan, name, carrying=False):
+    def execute(self, plan, name, carrying=False, note_fn=None):
         """Send a checked plan, record the measured angles until it ends; log it. True if done."""
         if not plan.ok:
             self.get_logger().error(f'{name}: REJECTED, nothing sent: {plan.reason}')
@@ -238,6 +333,7 @@ class ChallengeNode(Node):
             self.log(name, plan, [], 'dry_run')
             return True
         self.recording, self.t0 = [], self.now()
+        self.t_start_wall = time.time()
         self.send(plan)
         q_end = np.asarray(plan.q[-1])
         outcome = 'done'
@@ -247,8 +343,8 @@ class ChallengeNode(Node):
                 rclpy.spin_once(self, timeout_sec=0.02)
                 el = self.now() - self.t0
                 if self.stopped:
-                    self.hold()
-                    outcome = 'stopped'
+                    outcome = f'stopped in {self.stop_and_measure("operator stop during " + name):.3f} s'
+                    print(f'STOP: {outcome}; nothing moves until  challenge enable', flush=True)
                     break
                 fault = self.uf.fault() if self.uf is not None else None
                 if fault:                               # FR-07: controller error during the motion
@@ -280,11 +376,15 @@ class ChallengeNode(Node):
                     break
         except (KeyboardInterrupt, Exception) as e:     # Ctrl+C: hold, still log (FR-08)
             self.hold()
-            outcome = 'stopped (Ctrl+C)' if isinstance(e, KeyboardInterrupt) else f'error: {e}'
+            if isinstance(e, KeyboardInterrupt):
+                outcome = 'stopped (Ctrl+C)'
+                self.latch(f'Ctrl+C during {name}')
+            else:
+                outcome = f'error: {e}'
         meas, self.recording = self.recording, None
         err = float(np.max(np.abs(self.q - q_end)))
         print(f'{name}: {outcome}, final joint error {math.degrees(err):.2f} deg', flush=True)
-        self.log(name, plan, meas, outcome)
+        self.log(name, plan, meas, outcome, note_fn() if note_fn else '')
         return outcome == 'done'
 
     def joint_plan(self, q_target):
@@ -305,17 +405,39 @@ class ChallengeNode(Node):
         plan.qdot_max = 1.875 * float(np.max(np.abs(q1 - q0))) / T
         return plan
 
-    def go_home(self):
+    def go_home(self, name='home', note_fn=None):
+        """To home; from a low pose, first straight up to h_fly (a joint move from down there sweeps
+        the marks next to the TCP off their cells)."""
         q_h = home_q(self.board, self.cfg)
+        b = self.board
+        p_b = (np.linalg.inv(b.T) @ tcp_from_q(self.q, self.cfg))[:3, 3]
+        h_fly = float(self.cfg['heights']['h_fly'])
+        T_b = np.linalg.inv(b.T) @ tcp_from_q(self.q, self.cfg)
+        vertical = T_b[2, 2] < -math.cos(math.radians(1.0))      # tool within 1 deg of vertical
+        if p_b[2] < h_fly - 0.005 and vertical:
+            v = self.cfg['velocity']
+            _, hd = home_in_board(self.cfg)
+            T = np.linalg.inv(b.T) @ tcp_from_q(self.q, self.cfg)
+            heading = math.atan2(T[1, 0], T[0, 0])
+            up = plan_segments(b, self.cfg, [Segment('lift', p_b, np.array([p_b[0], p_b[1], h_fly]), 0.0, 0.0,
+                                                     float(v['v_descent']), heading, heading)], self.q)
+            if not self.execute(up, f'{name}: up first'):
+                return False
         if np.max(np.abs(self.q - q_h)) < AT_GOAL:
+            self.log('home', Plan(t=[0.0], q=[q_h], p=[tcp_from_q(q_h, self.cfg)[:3, 3]], label=['home']),
+                     [], 'done', 'already at home')
             return True
-        return self.execute(self.joint_plan(q_h), 'home')
+        return self.execute(self.joint_plan(q_h), name, note_fn=note_fn)
 
     # --- primitive P1 -------------------------------------------------------------
     def place(self, supply, cell, name=None):
         """P1 from home to home: plan it all first (FR-05 b, FR-07), then execute."""
         b = self.board
         name = name or f'place {supply} {cell}'
+        if self.holding():
+            self.get_logger().error(f'{name}: REFUSED, a mark is still in the gripper (stopped in flight?): '
+                                    f'put it down first with  challenge putdown <cell or supply place>')
+            return False
         try:
             steps = place_steps(b, self.cfg, supply, cell)
             steps, ok, reason = plan_steps(b, self.cfg, steps, home_q(b, self.cfg))
@@ -341,8 +463,73 @@ class ChallengeNode(Node):
             return False
         self.get_logger().error(f'ABORT (FR-07): {plan.reason}; retreating to home')
         self.log('singular test abort', Plan().fail(plan.reason), [], 'aborted', plan.reason)
-        q_h = home_q(self.board, self.cfg)
-        self.execute(self.joint_plan(q_h), 'abort home')
+        t_fault = self.now()
+        self.go_home('abort home', note_fn=lambda: f'recovery {self.now() - t_fault:.1f} s')
+        return True
+
+    def putdown(self, place):
+        """After a stop in flight: carry the mark still in the gripper to `place` and put it down
+        (from where the arm is: up to h_fly, over the place, down, open, up, home)."""
+        b, v = self.board, self.cfg['velocity']
+        try:
+            dst = b.place_b(place)
+        except ValueError as e:
+            self.get_logger().error(str(e))
+            return False
+        T_b = np.linalg.inv(b.T) @ tcp_from_q(self.q, self.cfg)
+        p0 = T_b[:3, 3]
+        hd = math.atan2(T_b[1, 0], T_b[0, 0])
+        hf, hg = float(self.cfg['heights']['h_fly']), float(self.cfg['grasp']['h_grasp'])
+        h_place = hg + float(self.cfg['grasp']['place_lift'])
+        top = np.array([p0[0], p0[1], max(hf, p0[2])])
+        above = np.array([dst[0], dst[1], hf])
+        vd, vc, gap = float(v['v_descent']), float(v['v_contact']), float(self.cfg['grasp']['gap'])
+        segs = []
+        if np.linalg.norm(top - p0) > 1e-3:
+            segs.append(Segment('lift', p0, top, 0.0, 0.0, vd, hd, hd))
+        if np.linalg.norm(above - top) > 1e-3:
+            segs.append(Segment('fly', top, above, 0.0, 0.0, float(v['v_peak']), hd, hd))
+        segs += [Segment('descent', above, np.array([dst[0], dst[1], h_place + gap]), 0.0, vc, vd, hd, hd),
+                Segment('approach', np.array([dst[0], dst[1], h_place + gap]), np.array([dst[0], dst[1], h_place]),
+                        vc, vc, vc, hd, hd)]
+        plan = plan_segments(b, self.cfg, segs, self.q)
+        if not (self.execute(plan, f'putdown {place}', carrying=True) and self.gripper(False)):
+            return False
+        up = plan_segments(b, self.cfg, [Segment('retract', np.array([dst[0], dst[1], h_place]), above, 0.0, 0.0,
+                                                 vd, hd, hd)], self.q)
+        return self.execute(up, f'putdown {place} retract') and self.go_home()
+
+    def touch(self, name):
+        """T-01: from home, above the named point, then down onto it (+ board.touch_above); stays."""
+        b = self.board
+        if name not in b.points:
+            self.get_logger().error(f'no point {name!r}: ' + ', '.join(b.points))
+            return False
+        pt = b.points[name]
+        plan = plan_goto(b, self.cfg, pt[:2], float(pt[2]) + float(self.cfg['board'].get('touch_above', 0.0)),
+                         home_q(b, self.cfg))
+        return self.go_home() and self.execute(plan, f'touch {name}')
+
+    def report_point(self, name):
+        """T-01: the TCP now (touching a point) against the predicted position of `name`."""
+        b = self.board
+        T = tcp_from_q(self.q, self.cfg)
+        meas_b = (np.linalg.inv(b.T) @ T)[:3, 3]
+        pred_b = b.points[name]
+        pred_s = b.to_base(pred_b[:2], pred_b[2])
+        e = meas_b - pred_b
+        print(f'{name}: predicted {np.round(pred_s * 1000, 1).tolist()} mm, measured '
+              f'{np.round(T[:3, 3] * 1000, 1).tolist()} mm (link_base)')
+        print(f'{name}: error {np.linalg.norm(e) * 1000:.2f} mm (horizontal {np.linalg.norm(e[:2]) * 1000:.2f}, '
+              f'vertical {e[2] * 1000:+.2f}); T-01 pass < 4 mm')
+        path = os.path.join(self.log_dir, 't01.csv')
+        new = not os.path.exists(path)
+        with open(path, 'a', encoding='utf-8') as f:
+            if new:
+                f.write('stamp,point,pred_x,pred_y,pred_z,meas_x,meas_y,meas_z,error_mm,horizontal_mm,vertical_mm\n')
+            f.write(f'{time.strftime("%Y%m%d_%H%M%S")},{name},' + ','.join(f'{v:.5f}' for v in pred_s) + ','
+                    + ','.join(f'{v:.5f}' for v in T[:3, 3])
+                    + f',{np.linalg.norm(e) * 1000:.3f},{np.linalg.norm(e[:2]) * 1000:.3f},{e[2] * 1000:.3f}\n')
         return True
 
     # --- logs (FR-08) -------------------------------------------------------------
@@ -369,18 +556,29 @@ class ChallengeNode(Node):
                 if st is not None else f'[no robot_states; {calls}]')
             self.uf.calls = []
         summary = os.path.join(self.log_dir, 'moves.csv')
+        header = ('stamp,t_start,t_end,command,outcome,duration,sigma_min,mu_min,qdot_max,'
+                  'q_end_deg,q_measured_deg,reason\n')
+        if os.path.exists(summary):
+            with open(summary, encoding='utf-8') as f:
+                if f.readline() != header:          # an older format: keep it aside
+                    os.replace(summary, summary.replace('.csv', f'_old_{stamp}.csv'))
         new = not os.path.exists(summary)
+        t_end = time.time()
+        t_start = self.t_start_wall if (meas and self.t_start_wall) else t_end
+        self.t_start_wall = None
         with open(summary, 'a', encoding='utf-8') as f:
             if new:
-                f.write('stamp,command,outcome,duration,sigma_min,qdot_max,q_end_deg,reason\n')
+                f.write(header)
             q_end = ' '.join(f'{v:.2f}' for v in np.degrees(plan.q[-1])) if plan.q else ''
+            q_meas = ' '.join(f'{v:.3f}' for v in np.degrees(self.q)) if self.q is not None else ''
             sig = f'{plan.sigma_min:.4f}' if math.isfinite(plan.sigma_min) else ''
-            f.write(f'{stamp},{name},{outcome},{plan.duration:.2f},{sig},{plan.qdot_max:.3f},'
-                    f'{q_end},"{reason}"\n')
+            mu = f'{plan.mu_min:.4f}' if math.isfinite(plan.mu_min) else ''
+            f.write(f'{stamp},{t_start:.3f},{t_end:.3f},{name},{outcome},{plan.duration:.2f},{sig},{mu},'
+                    f'{plan.qdot_max:.3f},{q_end},{q_meas},"{reason}"\n')
 
 
 def game_command(node, args):
-    """game new X|O [--empty x2,o3] | show | opponent CELL | robot [CELL]   (state in game.file)."""
+    """game new X|O [--empty x2,o3] | show | opponent CELL | robot [CELL] | turn CELL   (state in game.file)."""
     path = os.path.expanduser(node.cfg['game']['file'])
     if args[0] == 'new':
         if len(args) < 2:
@@ -421,6 +619,28 @@ def game_command(node, args):
         return 0
     if args[0] == 'robot':
         return robot_move(node, g, path, args[1] if len(args) > 1 else None)
+    if args[0] == 'turn' and len(args) == 2:            # T-06: one turn, timed from the input to home
+        t_in = time.time()
+        try:
+            g.opponent(args[1])
+        except ValueError as e:
+            node.get_logger().error(f'REFUSED, nothing moves: {e}')
+            node.log(f'game opponent {args[1]}', Plan().fail(str(e)), [], 'refused', str(e))
+            return 1
+        g.save(path)
+        node.log(f'game opponent {args[1]}', Plan(), [], 'recorded')
+        if g.result() is not None:
+            print(g.show())
+            print(f'GAME OVER: {g.outcome_text()}')
+            return 0
+        code = robot_move(node, g, path)
+        cycle = time.time() - t_in
+        q = np.degrees(node.q) if node.q is not None else []
+        print(f'PR-06 cycle time {cycle:.1f} s (input to home); home q (deg) '
+              + ' '.join(f'{v:.3f}' for v in q), flush=True)
+        node.log(f'turn {args[1]}', Plan(), [], f'turn {"done" if code == 0 else "failed"}, cycle {cycle:.1f} s',
+                 f'speed mode: {"reduced" if node.real else "simulation"}')
+        return code
     print(game_command.__doc__)
     return 1
 
@@ -462,10 +682,19 @@ def main(args=None):
             code = game_command(node, argv[1:])
         elif not node.wait_ready():
             pass
-        elif argv[0] != 'where' and not node.open_session():     # FR-01 before any motion
+        elif argv[0] == 'enable':                       # FR-08: the explicit re-enable after a stop
+            code = 0 if node.enable() else 1
+        elif argv[0] != 'where' and not node.open_session():     # FR-01 before any motion; refused while stopped
             pass
         elif argv[0] == 'session':
             code = 0
+        elif argv[0] == 'where' and len(argv) == 2:     # T-01: error at a touched point
+            code = 0 if (argv[1] in node.board.points and node.report_point(argv[1])) else 1
+            if code:
+                print('points: ' + ', '.join(node.board.points))
+        elif argv[0] == 'touch' and len(argv) == 2:
+            touched = node.touch(argv[1])
+            code = 0 if (argv[1] in node.board.points and node.report_point(argv[1]) and touched) else 1
         elif argv[0] == 'where':
             T = tcp_from_q(node.q, node.cfg)
             p_b = (np.linalg.inv(node.board.T) @ T)[:3, 3]
@@ -484,6 +713,8 @@ def main(args=None):
                 T = tcp_from_q(node.q, node.cfg)
                 p_b = (np.linalg.inv(node.board.T) @ T)[:3, 3]
                 print(f'TCP board (measured) {np.round(p_b * 1000, 1).tolist()} mm, commanded height {h * 1000:.1f} mm')
+        elif argv[0] == 'putdown' and len(argv) == 2:
+            code = 0 if node.putdown(argv[1].lower()) else 1
         elif argv[0] == 'place' and len(argv) == 3:
             code = 0 if node.place(argv[1].lower(), argv[2].lower()) else 1
         elif argv[0] == 'home':

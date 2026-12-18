@@ -93,6 +93,9 @@ class Board:
         measured = [r['base'] for r in ref.values()]
         self.T, self.residual = fit_frame(model, measured)
         self.supply = {name: np.array(xy, dtype=float) for name, xy in b['supply'].items()}
+        # named points in {B} (x, y, z): the reference points and the check points of T-01
+        self.points = {n: np.array(r['board'], dtype=float) for n, r in ref.items()}
+        self.points.update({n: np.array(v, dtype=float) for n, v in b.get('check_points', {}).items()})
 
     # cells
     @staticmethod
@@ -112,10 +115,12 @@ class Board:
         return np.array([(j - 1) * self.cell, (1 - i) * self.cell])
 
     def place_b(self, name):
-        """(x, y) in {B} of a cell (a1..c3) or a supply place (x1..x5, o1..o4)."""
+        """(x, y) in {B} of a cell (a1..c3), a supply place (x1..x5, o1..o4) or a named point (r1.., k1..)."""
         name = name.strip().lower()
         if name in self.supply:
             return self.supply[name].copy()
+        if name in getattr(self, 'points', {}):
+            return self.points[name][:2].copy()
         return self.centre_b(name)
 
     # board -> base

@@ -64,7 +64,12 @@ board:
     r1: {board: [-0.090,  0.030, 0.004], base: [0.150,  0.030, -0.002]}
     r2: {board: [-0.090, -0.030, 0.004], base: [0.150, -0.030, -0.002]}
     r3: {board: [ 0.090,  0.030, 0.004], base: [0.330,  0.030, -0.002]}
-  # T-01: the four inner crossings of the grid lines, not used in the fit: {B} (+-0.03, +-0.03, 0.004)
+  check_points:       # T-01: the four inner crossings of the grid lines, on top of the bars; not in the fit
+    k1: [-0.030,  0.030, 0.004]    # a1 b1 a2 b2
+    k2: [-0.030, -0.030, 0.004]    # b1 c1 b2 c2
+    k3: [ 0.030,  0.030, 0.004]    # a2 b2 a3 b3
+    k4: [ 0.030, -0.030, 0.004]    # b2 c2 b3 c3
+  touch_above: 0.001  # m, `challenge touch` stops this far above the point (on the robot start with 0.005)
   supply:             # (x, y) in {B}: X row 140 mm to the robot's left, O row to its right, 45 mm apart
     x1: [-0.090,  0.140]
     x2: [-0.045,  0.140]
@@ -105,3 +110,6 @@ singular_test:        # T-08 b (`challenge singular`): towards the wrist alignme
 
 game:
   file: ~/shared/challenge/game.json
+
+stop:                 # FR-08: after a stop nothing moves until  challenge enable  (which deletes this file)
+  file: ~/shared/challenge/STOPPED
