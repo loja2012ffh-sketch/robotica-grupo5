@@ -68,18 +68,24 @@ def main(argv=None):
         print(f'\nsmallest manipulability: {worst[0]:.3f} of the best, at {worst[1]} ({worst[2]}), sigma {worst[3]:.4f}')
     print(f'sigma_min threshold in the configuration: {cfg["limits"]["sigma_min"]}')
     print('\nP1 from every supply place to every cell (planned from home, nothing moves):')
-    bad = 0
+    bad, mus = 0, []
     for slot in b.supply:
         for cell in Board.cells():
             steps, ok, reason = plan_steps(b, cfg, place_steps(b, cfg, slot, cell), q_home)
             sig = min((p.sigma_min for k, p in steps if k == 'move'), default=math.inf)
             qd = max((p.qdot_max for k, p in steps if k == 'move'), default=0.0)
+            mu = min((p.mu_min for k, p in steps if k == 'move'), default=math.inf)
+            mus.append((mu, slot, cell, sig))
             if not ok:
                 bad += 1
                 print(f'  {slot} -> {cell}: REJECTED: {reason}')
             elif a.csv is None and cell == 'b2':
-                print(f'  {slot} -> {cell}: ok, sigma_min {sig:.4f}, qdot_max {qd:.2f} rad/s')
+                print(f'  {slot} -> {cell}: ok, sigma_min {sig:.4f}, conditioning {mu:.4f} m/rad, qdot_max {qd:.2f} rad/s')
     print(f'{bad} of {len(b.supply) * 9} rejected')
+    if mus:
+        mu, slot, cell, sig = min(mus)
+        print(f'smallest conditioning along the commanded motion: {mu:.4f} m/rad ({slot} -> {cell}; '
+              f'sigma_min(J) on that plan {sig:.4f}); threshold mu_min {cfg["limits"].get("mu_min", 0.0)}')
     if a.csv:
         with open(a.csv, 'w', encoding='utf-8') as f:
             f.write('place,height,q1,q2,q3,q4,q5,q6,limit_margin_deg,w_rel,sigma_min,reason\n')

@@ -8,6 +8,8 @@
     ros2 run lite6_challenge challenge game opponent b2  # validate and record the opponent's mark
     ros2 run lite6_challenge challenge game robot [b2]   # the robot plays (its own choice if no cell)
     ros2 run lite6_challenge challenge gripper close     # or open
+    ros2 run lite6_challenge challenge singular          # T-08 b: a motion towards the wrist alignment,
+                                                         # stopped before mu_min (FR-07), then home
     ros2 run lite6_challenge challenge goto b2 0.030     # TCP 30 mm above b2 (or x1, or X,Y in {B}), stays
     ros2 run lite6_challenge challenge where             # TCP now, in link_base and in the board frame
                                                          # (to read the touched points of FR-02)
@@ -43,7 +45,8 @@ from std_msgs.msg import Empty
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .geometry import Board, config_path, load_config
-from .motion import Plan, home_q, place_steps, plan_goto, plan_steps, tcp_from_q
+from .motion import (Plan, home_q, place_steps, plan_goto, plan_segments, plan_steps,
+                     singular_test_segments, tcp_from_q)
 from .rules import Game
 from .ufactory import SessionError, UFactory
 
@@ -230,7 +233,7 @@ class ChallengeNode(Node):
             self.log(name, plan, [], 'rejected', plan.reason)
             return False
         self.get_logger().info(f'{name}: {plan.duration:.1f} s, sigma_min {plan.sigma_min:.4f}, '
-                               f'qdot_max {plan.qdot_max:.2f} rad/s')
+                               f'conditioning {plan.mu_min:.4f} m/rad, qdot_max {plan.qdot_max:.2f} rad/s')
         if self.dry_run:
             self.log(name, plan, [], 'dry_run')
             return True
@@ -323,6 +326,24 @@ class ChallengeNode(Node):
             self.log(name, Plan().fail(reason), [], 'rejected', reason)
             return False
         return self.go_home() and self.run_steps(steps, name)
+
+    def singular_test(self):
+        """T-08 b: execute the motion up to where the conditioning would fall below mu_min, abort, home."""
+        plan = plan_segments(self.board, self.cfg, singular_test_segments(self.board, self.cfg),
+                             home_q(self.board, self.cfg), keep_partial=True)
+        if plan.ok:
+            self.get_logger().warn('singular test: the motion never reached mu_min (raise roll_deg or mu_min)')
+            return self.go_home() and self.execute(plan, 'singular test') and self.go_home()
+        self.get_logger().warn(f'singular test: planned up to the threshold, {plan.duration:.1f} s; {plan.reason}')
+        partial = Plan(t=plan.t, q=plan.q, p=plan.p, label=plan.label, sigma_min=plan.sigma_min,
+                       mu_min=plan.mu_min, qdot_max=plan.qdot_max)
+        if not (self.go_home() and self.execute(partial, 'singular test (up to the threshold)')):
+            return False
+        self.get_logger().error(f'ABORT (FR-07): {plan.reason}; retreating to home')
+        self.log('singular test abort', Plan().fail(plan.reason), [], 'aborted', plan.reason)
+        q_h = home_q(self.board, self.cfg)
+        self.execute(self.joint_plan(q_h), 'abort home')
+        return True
 
     # --- logs (FR-08) -------------------------------------------------------------
     def log(self, name, plan, meas, outcome, reason=''):
@@ -467,6 +488,8 @@ def main(args=None):
             code = 0 if node.place(argv[1].lower(), argv[2].lower()) else 1
         elif argv[0] == 'home':
             code = 0 if node.go_home() else 1
+        elif argv[0] == 'singular':
+            code = 0 if node.singular_test() else 1
         else:
             print(__doc__)
     except KeyboardInterrupt:

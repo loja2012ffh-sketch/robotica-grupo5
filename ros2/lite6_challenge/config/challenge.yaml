@@ -88,8 +88,20 @@ motion:
 limits:
   qdot_max: 0.70      # rad/s, largest joint speed of a planned motion: < 80 % of the reduced-mode
                       # cap (54 deg/s = 0.94 rad/s), PR-09
-  sigma_min: 0.0      # smallest singular value of J allowed along a motion (FR-07): below it the plan
-                      # is rejected before anything moves. Set from the survey (challenge_survey, T-02)
+  sigma_min: 0.0      # smallest singular value of J allowed (0: only reported). With the tool vertical
+                      # it is 0 on every descent to rank 1, x1 and o1 (q5 crosses 0, the wrist
+                      # alignment) although the motion stays well conditioned: see mu_min
+  mu_min: 0.03        # m/rad, FR-07: smallest conditioning along the commanded motion (TCP travel per
+                      # radian of joint motion, motion.task_conditioning); below it the plan stops
+                      # before the singular configuration. Every P1 plan stays >= 0.106 (challenge_survey)
+  rot_length: 0.1     # m, a tool rotation of 1 rad counts as this much TCP travel in the conditioning
+
+singular_test:        # T-08 b (`challenge singular`): towards the wrist alignment, stopped by mu_min
+  from: b3            # start above this place ...
+  to: [-0.090, 0.0]   # ... and move towards this point of {B} (the near edge of the grid, beyond b1)
+  h: 0.045            # m, TCP height: the wrist alignment ring of the vertical tool is here over rank 1
+  roll_deg: 5.0       # tool rolled about the board x axis along the way (vertical: no singular motion)
+  v: 0.020            # m/s
 
 game:
   file: ~/shared/challenge/game.json

@@ -73,6 +73,8 @@ class Segment:
     vmax: float
     heading0: float = 0.0   # rad, tool x axis in the board plane
     heading1: float = 0.0
+    tilt0: float = 0.0      # rad, tool turned about the board x axis (0: vertical; only T-08 b)
+    tilt1: float = 0.0
 
 
 @dataclass
@@ -83,7 +85,8 @@ class Plan:
     q: list = field(default_factory=list)          # (6,) rad
     p: list = field(default_factory=list)          # (3,) TCP in {S}
     label: list = field(default_factory=list)
-    sigma_min: float = math.inf
+    sigma_min: float = math.inf     # smallest singular value of J (reported)
+    mu_min: float = math.inf        # smallest conditioning along the commanded motion (FR-07)
     qdot_max: float = 0.0
 
     @property
@@ -99,11 +102,48 @@ def tcp_from_q(q, cfg):
     return forward_kinematics(q) @ tool_transform(cfg)
 
 
-def plan_segments(board, cfg, segments, q_start):
-    """Sample, solve and check a chain of segments, starting at configuration q_start."""
+def task_conditioning(q, T_from, T_to, tool_length, ell):
+    """Conditioning of the arm along the commanded motion T_from -> T_to (FR-07), in m/rad.
+
+    The commanded twist dx (TCP displacement, tool rotation scaled by the length ell) is mapped
+    to the joint motion it needs, dq = J+ dx' (J+ the pseudo-inverse of the Jacobian of the
+    flange); mu = |dx| / |dq| is how far the TCP moves per radian of joint motion. sigma_min(J)
+    goes to 0 at every wrist alignment (q5 = 0), also when the motion does not need the lost
+    direction (a vertical descent with the tool vertical: dq stays bounded); mu goes to 0 only
+    when the commanded motion itself needs the lost direction, which is the singularity that
+    matters for this motion.
+    """
+    dp = T_to[:3, 3] - T_from[:3, 3]
+    dR = T_from[:3, :3].T @ T_to[:3, :3]
+    angle = math.acos(max(-1.0, min(1.0, (np.trace(dR) - 1.0) / 2.0)))
+    if angle < 1e-9:
+        w = np.zeros(3)
+    else:
+        axis = np.array([dR[2, 1] - dR[1, 2], dR[0, 2] - dR[2, 0], dR[1, 0] - dR[0, 1]]) / (2 * math.sin(angle))
+        w = T_from[:3, :3] @ axis * angle                     # rotation vector in {S}
+    r = T_from[:3, :3] @ np.array([0.0, 0.0, tool_length])   # flange -> TCP
+    dp_flange = dp - np.cross(w, r)
+    dx = np.concatenate([dp_flange, w])
+    size = math.sqrt(float(dp @ dp) + (ell * float(w @ w) ** 0.5) ** 2)
+    if size < 1e-12:
+        return math.inf
+    dq = np.linalg.pinv(jacobian(q), rcond=1e-12) @ dx
+    n = float(np.linalg.norm(dq))
+    return math.inf if n < 1e-15 else size / n
+
+
+def plan_segments(board, cfg, segments, q_start, keep_partial=False):
+    """Sample, solve and check a chain of segments, starting at configuration q_start.
+
+    With keep_partial, a plan stopped by the conditioning check (FR-07) keeps the samples before
+    the threshold: the arm can be taken up to there and then abort (singularity test, T-08 b).
+    """
     lim = cfg['limits']
     dt, a = float(cfg['motion']['dt']), float(cfg['velocity']['accel'])
     T_tool_inv = np.linalg.inv(tool_transform(cfg))
+    L_tool = float(cfg['tool']['length'])
+    ell = float(lim.get('rot_length', 0.1))
+    mu_min = float(lim.get('mu_min', 0.0))
     plan = Plan()
     q_prev = np.asarray(q_start, dtype=float)
     t_prev = 0.0
@@ -114,23 +154,35 @@ def plan_segments(board, cfg, segments, q_start):
     for seg in segments:
         d = np.asarray(seg.p1, dtype=float) - np.asarray(seg.p0, dtype=float)
         L = float(np.linalg.norm(d))
+        L_path = L if L > 1e-6 else ell * abs(seg.tilt1 - seg.tilt0)    # a turn on the spot
+        T_prev = board.tcp_pose(seg.p0[:2], seg.p0[2], seg.heading0, seg.tilt0)
         try:
-            ts, ss = trapezoid(L, seg.v0, seg.v1, seg.vmax, a, dt)
+            ts, ss = trapezoid(L_path, seg.v0, seg.v1, seg.vmax, a, dt)
         except ValueError as e:
             return plan.fail(f'{seg.label}: {e}')
         for tk, sk in zip(ts[1:], ss[1:]):
-            f = sk / L if L > 0 else 1.0
+            f = sk / L_path if L_path > 0 else 1.0
             pb = seg.p0 + f * d
             heading = seg.heading0 + f * (seg.heading1 - seg.heading0)
-            T_tcp = board.tcp_pose(pb[:2], pb[2], heading)
+            tilt = seg.tilt0 + f * (seg.tilt1 - seg.tilt0)
+            T_tcp = board.tcp_pose(pb[:2], pb[2], heading, tilt)
             q = select_solution(inverse_kinematics(T_tcp @ T_tool_inv), q_prev)
             t = t_prev + tk
             if q is None:
                 return plan.fail(f'{seg.label}: unreachable or outside the joint ranges at t={t:.2f}s')
             qdot = float(np.max(np.abs(q - q_prev))) / max(t - plan.t[-1], 1e-6)
             sigma = float(np.linalg.svd(jacobian(q), compute_uv=False)[-1])
+            mu = task_conditioning(q_prev, T_prev, T_tcp, L_tool, ell)
+            T_prev = T_tcp
+            if mu < mu_min:                         # FR-07: stop before the singular configuration
+                why = (f'{seg.label}: SINGULARITY AHEAD, conditioning {mu:.4f} m/rad < mu_min {mu_min} '
+                       f'at t={t:.2f}s (sigma_min(J) {sigma:.4f}, q5 {math.degrees(q[4]):.1f} deg)')
+                if not keep_partial:
+                    plan.t, plan.q, plan.p, plan.label = plan.t[:1], plan.q[:1], plan.p[:1], plan.label[:1]
+                return plan.fail(why)
             plan.qdot_max = max(plan.qdot_max, qdot)
             plan.sigma_min = min(plan.sigma_min, sigma)
+            plan.mu_min = min(plan.mu_min, mu)
             if qdot > float(lim['qdot_max']):
                 return plan.fail(f'{seg.label}: joint speed {qdot:.2f} rad/s > qdot_max at t={t:.2f}s')
             if sigma < float(lim['sigma_min']):
@@ -260,3 +312,18 @@ def manipulation_steps(board, cfg, transfers):
 def place_steps(board, cfg, supply, cell):
     """P1: the mark at supply place `supply` onto `cell`, from home to home."""
     return manipulation_steps(board, cfg, [(board.place_b(supply), board.centre_b(cell))])
+
+
+def singular_test_segments(board, cfg):
+    """T-08 b: from home, above `from` at height h, then towards `to` at the same height with the
+    tool rolled by roll_deg about the board x axis: the wrist approaches its alignment (q5 -> 0)
+    and the conditioning along the motion drops; the plan must stop before mu_min (FR-07)."""
+    st = cfg['singular_test']
+    p_home, hd = home_in_board(cfg)
+    a = board.place_b(st['from']) if isinstance(st['from'], str) else np.asarray(st['from'], dtype=float)
+    z = np.asarray(st['to'], dtype=float) if not isinstance(st['to'], str) else board.place_b(st['to'])
+    h = float(st['h'])
+    p0, p1 = np.array([a[0], a[1], h]), np.array([z[0], z[1], h])
+    v = float(st['v'])
+    return [Segment('transit', p_home, p0, 0.0, 0.0, float(cfg['velocity']['v_peak']), hd, hd),
+            Segment('towards alignment', p0, p1, 0.0, 0.0, v, hd, hd, 0.0, math.radians(float(st['roll_deg'])))]

@@ -123,6 +123,9 @@ class Board:
         """Point (x, y) of the board plane at height h above it, in {S}."""
         return (self.T @ np.array([xy[0], xy[1], h, 1.0]))[:3]
 
-    def tcp_pose(self, xy, h, heading):
-        """S_TCP T: TCP at (x, y, h) in {B}, tool axis along -z_B, x axis at `heading` in {B}."""
-        return self.T @ transform(tool_down(heading), [xy[0], xy[1], h])
+    def tcp_pose(self, xy, h, heading, tilt=0.0):
+        """S_TCP T: TCP at (x, y, h) in {B}, tool axis along -z_B, x axis at `heading` in {B};
+        `tilt` (rad) turns the tool about the board x axis (only the singularity test, T-08 b)."""
+        c, s_ = math.cos(tilt), math.sin(tilt)
+        Rx = np.array([[1.0, 0.0, 0.0], [0.0, c, -s_], [0.0, s_, c]])
+        return self.T @ transform(Rx @ tool_down(heading), [xy[0], xy[1], h])
