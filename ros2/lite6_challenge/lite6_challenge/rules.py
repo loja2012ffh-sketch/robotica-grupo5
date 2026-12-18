@@ -1,206 +1,157 @@
-"""Portuguese classical draughts, course rule set (Challenge 1.1 and 1.2), and the game state.
+"""Tic-tac-toe (Challenge 1.1) and the supply places (FR-05, FR-06). No ROS, no robot.
 
-Declared rule set (FR-08):
-  * men move one square diagonally forward and capture forwards and backwards;
-  * capture is compulsory, chains continue, the same piece may not be jumped twice, captured
-    pieces stay on the board (they block) until the chain is complete;
-  * majority rule: only the sequences capturing the most pieces are legal;
-  * a man that ENDS its move on the far row is promoted (exchanged for a dama from the reserve);
-  * dama: single-square dama (moves and captures one square in the four diagonals), declared
-    as allowed by 1.2.
-The game-playing intelligence is not assessed: the robot plays the first legal move.
+    g = Game.new('O', empty=['x2'])     # the robot plays O; x2 was left empty by hand
+    g.opponent('b2')                    # validated: cell exists and is empty, opponent's turn,
+                                        # game not over (FR-06); ValueError(reason) otherwise
+    cell = g.choose()                   # a legal cell for the robot (the game AI is not assessed)
+    slot = g.next_supply()              # the robot's next occupied supply place (FR-05 a, c)
+    g.robot(cell, slot)                 # recorded once the mark is placed
+    g.result()                          # None while it goes on, else 'X', 'O' or 'draw'
 
-Pieces: 'w', 'b' men; 'W', 'B' damas. White starts on ranks 1-3 and moves up.
-Move notation: 'c3-d4' (simple), 'c3xe5' / 'c3xe5xg7' (capture).
+The state is a plain dict, saved as JSON between commands (game.file).
 """
 
 import json
+import os
+import random
 
-FILES = 'abcdefgh'
-DIAGONALS = ((1, 1), (-1, 1), (1, -1), (-1, -1))       # (file, rank) steps
-
-
-def square(i, j):
-    return FILES[i] + str(j + 1)
-
-
-def parse(sq):
-    sq = sq.strip().lower()
-    if len(sq) != 2 or sq[0] not in FILES or sq[1] not in '12345678':
-        raise ValueError(f'not a square: {sq!r}')
-    return FILES.index(sq[0]), int(sq[1]) - 1
-
-
-def colour(piece):
-    return piece.lower()
-
-
-def opponent(side):
-    return 'b' if side == 'w' else 'w'
-
-
-class Move:
-    def __init__(self, path, captured=()):
-        self.path = list(path)
-        self.captured = list(captured)
-
-    @property
-    def is_capture(self):
-        return bool(self.captured)
-
-    def __str__(self):
-        return ('x' if self.captured else '-').join(self.path)
-
-    def __eq__(self, other):
-        return str(self) == str(other)
-
-    def __hash__(self):
-        return hash(str(self))
-
-
-def initial_board():
-    board = {}
-    for j in range(8):
-        for i in range(8):
-            if (i + j) % 2 == 0:
-                if j <= 2:
-                    board[square(i, j)] = 'w'
-                elif j >= 5:
-                    board[square(i, j)] = 'b'
-    return board
+CELLS = [f + r for r in '123' for f in 'abc']
+LINES = [['a1', 'b1', 'c1'], ['a2', 'b2', 'c2'], ['a3', 'b3', 'c3'],
+         ['a1', 'a2', 'a3'], ['b1', 'b2', 'b3'], ['c1', 'c2', 'c3'],
+         ['a1', 'b2', 'c3'], ['c1', 'b2', 'a3']]
+SUPPLY = {'X': [f'x{k}' for k in range(1, 6)], 'O': [f'o{k}' for k in range(1, 5)]}
 
 
 class Game:
-    """Board state, side to move, and the bookkeeping of the physical cell (bin, reserve)."""
+    def __init__(self, state):
+        self.s = state
 
-    def __init__(self, board=None, turn='w', bin_used=0, reserve_used=None, history=None):
-        self.board = dict(initial_board() if board is None else board)
-        self.turn = turn
-        self.bin_used = bin_used                       # pieces already in the capture bin
-        self.reserve_used = reserve_used or {'w': 0, 'b': 0}
-        self.history = history or []
-
-    # --- persistence -----------------------------------------------------------
-    def to_json(self):
-        return {'board': self.board, 'turn': self.turn, 'bin_used': self.bin_used,
-                'reserve_used': self.reserve_used, 'history': self.history}
-
+    # --- state ------------------------------------------------------------------
     @classmethod
-    def from_json(cls, d):
-        return cls(d['board'], d['turn'], d.get('bin_used', 0), d.get('reserve_used'), d.get('history'))
-
-    def save(self, path):
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump(self.to_json(), f, indent=1, sort_keys=True)
+    def new(cls, robot_mark, empty=()):
+        robot_mark = robot_mark.upper()
+        if robot_mark not in ('X', 'O'):
+            raise ValueError(f'the robot plays X or O, not {robot_mark!r}')
+        empty = [e.lower() for e in empty]
+        for e in empty:
+            if e not in SUPPLY['X'] + SUPPLY['O']:
+                raise ValueError(f'not a supply place: {e!r} (x1..x5, o1..o4)')
+        return cls({'robot': robot_mark, 'cells': {c: None for c in CELLS}, 'turn': 'X',
+                    'moves': [], 'supply_empty': sorted(set(empty))})
 
     @classmethod
     def load(cls, path):
-        with open(path, encoding='utf-8') as f:
-            return cls.from_json(json.load(f))
+        with open(os.path.expanduser(path), encoding='utf-8') as f:
+            return cls(json.load(f))
 
-    # --- rules -----------------------------------------------------------------
-    def _forward(self, side):
-        return 1 if side == 'w' else -1
+    def save(self, path):
+        path = os.path.expanduser(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(self.s, f, indent=1)
 
-    def _captures_from(self, sq, piece, board, jumped):
-        """Every maximal capture chain of `piece` from `sq` (single-square capture, both pieces)."""
-        i, j = parse(sq)
-        chains = []
-        for di, dj in DIAGONALS:
-            mi, mj, li, lj = i + di, j + dj, i + 2 * di, j + 2 * dj
-            if not (0 <= li < 8 and 0 <= lj < 8):
-                continue
-            mid, land = square(mi, mj), square(li, lj)
-            victim = board.get(mid)
-            if victim is None or colour(victim) == colour(piece) or mid in jumped or land in board:
-                continue
-            # move the capturer; the victim stays on the board (it blocks) until the chain ends
-            b2 = dict(board)
-            del b2[sq]
-            b2[land] = piece
-            rest = self._captures_from(land, piece, b2, jumped + [mid])
-            if rest:
-                chains += [([land] + path, [mid] + caps) for path, caps in rest]
-            else:
-                chains.append(([land], [mid]))
-        return chains
+    @property
+    def robot_mark(self):
+        return self.s['robot']
 
-    def legal_moves(self, side=None):
-        side = side or self.turn
-        captures = []
-        for sq, piece in self.board.items():
-            if colour(piece) != side:
-                continue
-            for path, caps in self._captures_from(sq, piece, self.board, []):
-                captures.append(Move([sq] + path, caps))
-        if captures:                                   # compulsory, majority rule
-            most = max(len(m.captured) for m in captures)
-            return sorted({m for m in captures if len(m.captured) == most}, key=str)
-        moves = []
-        for sq, piece in self.board.items():
-            if colour(piece) != side:
-                continue
-            i, j = parse(sq)
-            steps = DIAGONALS if piece.isupper() else [(di, self._forward(side)) for di in (1, -1)]
-            for di, dj in steps:
-                ti, tj = i + di, j + dj
-                if 0 <= ti < 8 and 0 <= tj < 8 and square(ti, tj) not in self.board:
-                    moves.append(Move([sq, square(ti, tj)]))
-        return sorted(moves, key=str)
+    @property
+    def opponent_mark(self):
+        return 'O' if self.s['robot'] == 'X' else 'X'
 
-    def parse_move(self, text):
-        """The legal move written as text, or ValueError saying why it is refused (FR-08)."""
-        text = text.strip().lower().replace(' ', '')
-        sep = 'x' if 'x' in text else '-'
-        path = text.split(sep)
-        for sq in path:
-            parse(sq)
-        legal = self.legal_moves()
-        for m in legal:
-            if m.path == path:
-                return m
-        if path[0] not in self.board:
-            raise ValueError(f'no piece on {path[0]}')
-        if colour(self.board[path[0]]) != self.turn:
-            raise ValueError(f'{path[0]} is not a {"white" if self.turn == "w" else "black"} piece: '
-                             f'{"white" if self.turn == "w" else "black"} to move')
-        if any(m.is_capture for m in legal):
-            raise ValueError('capture is compulsory (majority rule): legal are '
-                             + ', '.join(str(m) for m in legal))
-        raise ValueError(f'illegal move {text}: legal are ' + ', '.join(str(m) for m in legal))
-
-    def promotes(self, move):
-        return self.promotes_piece(self.board[move.path[0]], move.path[-1])
-
-    def apply(self, move):
-        piece = self.board.pop(move.path[0])
-        for sq in move.captured:
-            del self.board[sq]
-        if self.promotes_piece(piece, move.path[-1]):
-            piece = piece.upper()
-        self.board[move.path[-1]] = piece
-        self.history.append(str(move))
-        self.turn = opponent(self.turn)
-
-    @staticmethod
-    def promotes_piece(piece, dest):
-        if piece.isupper():
-            return False
-        return parse(dest)[1] == (7 if piece == 'w' else 0)
-
-    def winner(self):
-        """The winner if the side to move has no piece or no legal move, else None."""
-        if not self.legal_moves():
-            return opponent(self.turn)
+    # --- rules ------------------------------------------------------------------------
+    def result(self):
+        c = self.s['cells']
+        for line in LINES:
+            marks = {c[k] for k in line}
+            if len(marks) == 1 and None not in marks:
+                return marks.pop()
+        if all(c[k] is not None for k in CELLS):
+            return 'draw'
         return None
 
-    def text(self):
+    def outcome_text(self):
+        r = self.result()
+        if r is None:
+            return f'game on, {self.s["turn"]} to play'
+        if r == 'draw':
+            return 'DRAW'
+        return 'ROBOT WINS' if r == self.robot_mark else 'ROBOT LOSES (opponent wins)'
+
+    def check(self, cell, mark):
+        """Reason why `mark` cannot play `cell` now, or None (FR-06)."""
+        if self.result() is not None:
+            return f'the game is over ({self.outcome_text()})'
+        cell = cell.strip().lower()
+        if cell not in CELLS:
+            return f'{cell!r} is not a cell (a1 .. c3)'
+        if self.s['turn'] != mark:
+            return f'not {mark}\'s turn: {self.s["turn"]} to play'
+        if self.s['cells'][cell] is not None:
+            return f'{cell} is occupied by {self.s["cells"][cell]}'
+        return None
+
+    def _play(self, cell, mark, who, slot=None):
+        reason = self.check(cell, mark)
+        if reason:
+            raise ValueError(reason)
+        cell = cell.strip().lower()
+        self.s['cells'][cell] = mark
+        self.s['moves'].append({'who': who, 'mark': mark, 'cell': cell, 'supply': slot})
+        self.s['turn'] = 'O' if mark == 'X' else 'X'
+
+    def opponent(self, cell):
+        self._play(cell, self.opponent_mark, 'opponent')
+
+    def robot(self, cell, slot):
+        self._play(cell, self.robot_mark, 'robot', slot)
+
+    def legal(self):
+        if self.result() is not None:
+            return []
+        return [c for c in CELLS if self.s['cells'][c] is None]
+
+    def choose(self, rng=random):
+        """A legal cell for the robot: win now, else block, else at random (FR-06)."""
+        if self.s['turn'] != self.robot_mark:
+            raise ValueError(f'not the robot\'s turn: {self.s["turn"]} to play')
+        free = self.legal()
+        if not free:
+            raise ValueError(f'no move: {self.outcome_text()}')
+        for mark in (self.robot_mark, self.opponent_mark):
+            for line in LINES:
+                values = [self.s['cells'][k] for k in line]
+                if values.count(mark) == 2 and values.count(None) == 1:
+                    return line[values.index(None)]
+        return rng.choice(free)
+
+    # --- supply (FR-05) -----------------------------------------------------------------
+    def used_supply(self):
+        return [m['supply'] for m in self.s['moves'] if m.get('supply')] + list(self.s['supply_empty'])
+
+    def next_supply(self, mark=None):
+        """The first supply place of `mark` (default: the robot's) that still holds a mark."""
+        mark = (mark or self.robot_mark).upper()
+        used = set(self.used_supply())
+        for slot in SUPPLY[mark]:
+            if slot not in used:
+                return slot
+        raise ValueError(f'the {mark} supply is empty: no mark to grasp')
+
+    def supply_check(self, slot):
+        """Reason why `slot` cannot be grasped now, or None (FR-05 c)."""
+        slot = slot.strip().lower()
+        if slot not in SUPPLY['X'] + SUPPLY['O']:
+            return f'{slot!r} is not a supply place (x1..x5, o1..o4)'
+        if slot in self.used_supply():
+            return f'supply place {slot} is empty'
+        return None
+
+    def show(self):
+        c = self.s['cells']
         rows = []
-        for j in range(7, -1, -1):
-            row = f'{j + 1} '
-            for i in range(8):
-                sq = square(i, j)
-                row += ' ' + (self.board.get(sq, '.') if (i + j) % 2 == 0 else ' ')
-            rows.append(row)
-        rows.append('   ' + ' '.join(FILES))
+        for r in '321':
+            rows.append(f' {r} ' + ' '.join(c[f + r] or '.' for f in 'abc'))
+        rows.append('   a b c')
+        rows.append(f'robot {self.robot_mark}; {self.outcome_text()}; supply used: '
+                    + (', '.join(self.used_supply()) or 'none'))
         return '\n'.join(rows)

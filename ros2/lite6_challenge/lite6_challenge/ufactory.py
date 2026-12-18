@@ -2,8 +2,8 @@
 
     FR-01  open(): errors cleared, reduced mode and TCP boundary set and read back, TCP load,
            motion enabled, servo mode (the one the ros2_control hardware streams in), ready state
-    P2     gripper(close): the Lite 6 gripper (open/close_lite6_gripper, no position feedback)
-    FR-09  fault(): the controller error code of /ufactory/robot_states, read during every motion
+    P1     gripper(close): the Lite 6 gripper (open/close_lite6_gripper, no position feedback)
+    FR-07  fault(): the controller error code of /ufactory/robot_states, read during every motion
 
 The gripper and reduced-mode services are off in the driver by default: start the driver with
 config/ufactory_services.yaml (see the README), or open() stops and says which one is missing.
@@ -65,7 +65,7 @@ class UFactory:
         return None if self.state is None else int(self.state.err)
 
     def fault(self):
-        """Controller error or state that stops motion (FR-09), or None."""
+        """Controller error or state that stops motion (FR-07), or None."""
         st = self.state
         if st is None:
             return None

@@ -1,15 +1,14 @@
-"""Challenge node: runs one command on the arm (simulation or robot) and exits.
+"""Challenge node (tic-tac-toe): runs one command on the arm (simulation or robot) and exits.
 
     ros2 run lite6_challenge challenge home              # FR-01: (robot: safe session) and home
     ros2 run lite6_challenge challenge session           # FR-01 on the robot: the safe session only
-    ros2 run lite6_challenge challenge slide c3 d4       # P1: push the piece on c3 to d4, back home
+    ros2 run lite6_challenge challenge place x1 b2       # P1: the mark on supply place x1 onto b2
+    ros2 run lite6_challenge challenge game new O [--empty x2,o3]   # the robot plays O (FR-05, FR-06)
+    ros2 run lite6_challenge challenge game show
+    ros2 run lite6_challenge challenge game opponent b2  # validate and record the opponent's mark
+    ros2 run lite6_challenge challenge game robot [b2]   # the robot plays (its own choice if no cell)
     ros2 run lite6_challenge challenge gripper close     # or open
-    ros2 run lite6_challenge challenge capture c3 e5 [g7 ...] [--promote]   # P2 chain + P3
-    ros2 run lite6_challenge challenge transfer c3 d4    # pick and place (also binK, reserve_wK, reserve_bK)
-    ros2 run lite6_challenge challenge game new|show     # the game (state in game.file, FR-08)
-    ros2 run lite6_challenge challenge game opponent c6-d5   # validate and record the opponent's move
-    ros2 run lite6_challenge challenge game robot [c3-d4]    # the robot plays (first legal move if none)
-    ros2 run lite6_challenge challenge goto e5 0.004     # TCP 4 mm above e5, and stays there
+    ros2 run lite6_challenge challenge goto b2 0.030     # TCP 30 mm above b2 (or x1, or X,Y in {B}), stays
     ros2 run lite6_challenge challenge where             # TCP now, in link_base and in the board frame
                                                          # (to read the touched points of FR-02)
 Parameters (--ros-args -p name:=value):
@@ -20,7 +19,7 @@ Parameters (--ros-args -p name:=value):
 On the robot (session.real: true) every command that moves opens the safe session first
 (ufactory.py, FR-01) and the gripper is the Lite 6 gripper of the xarm_api driver.
 
-Stop (FR-10): Ctrl+C, or from another terminal
+Stop (FR-08): Ctrl+C, or from another terminal
     ros2 topic pub --once /challenge/stop std_msgs/msg/Empty {}
 holds the arm where it is and ends the command.
 
@@ -44,8 +43,7 @@ from std_msgs.msg import Empty
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from .geometry import Board, config_path, load_config
-from .motion import (Plan, capture_transfers, home_q, manipulation_steps, plan_goto, plan_slide,
-                     plan_steps, promotion_transfers, slide_clearance, tcp_from_q)
+from .motion import Plan, home_q, place_steps, plan_goto, plan_steps, tcp_from_q
 from .rules import Game
 from .ufactory import SessionError, UFactory
 
@@ -82,19 +80,11 @@ class ChallengeNode(Node):
         self.finger = None
         self.create_subscription(JointState, '/joint_states', self.on_joint_state, 50)
         self.create_subscription(Empty, '/challenge/stop', self.on_stop, 10)
-        self.sim = None                 # simulated grasp (Gazebo): sim_attach.py
         self.uf = None                  # real robot: services of the xarm_api driver (ufactory.py)
         self.real = bool(self.cfg['session'].get('real', False))
         g = self.cfg['gripper']
         if self.real and not self.dry_run:
             self.uf = UFactory(self, self.cfg)
-        elif g.get('sim_attach', False) and not self.dry_run:
-            try:
-                from .sim_attach import SimAttach
-                self.sim = SimAttach(self.get_logger(), float(self.cfg['tool']['length']),
-                                     float(g.get('sim_attach_radius', 0.006)))
-            except Exception as e:
-                self.get_logger().error(f'simulated grasp not available: {e}')
         self.get_logger().info(f'config {self.cfg_file}; board residual '
                                f'{np.round(self.board.residual * 1000, 2).tolist()} mm'
                                + ('; REAL ROBOT' if self.real else '; simulation')
@@ -142,7 +132,7 @@ class ChallengeNode(Node):
         return False
 
     def hold(self):
-        """Stop where the arm is (FR-10)."""
+        """Stop where the arm is (FR-08)."""
         if self.q is None or self.dry_run:
             return
         point = JointTrajectoryPoint(positions=[float(v) for v in self.q], time_from_start=_duration(0.2))
@@ -172,14 +162,14 @@ class ChallengeNode(Node):
     def gripper(self, close, expect_piece=False):
         """Close (True) or open (False) the gripper and wait until the fingers stop.
 
-        With expect_piece, a closed gripper must have stopped on the peg (FR-09: grasp failure
+        With expect_piece, a closed gripper must have stopped on the handle (FR-07: grasp failure
         if the fingers closed on nothing).
         """
         g = self.cfg['gripper']
         target = float(g['closed'] if close else g['open'])
         if self.dry_run:
             return True
-        if self.uf is not None:         # Lite 6 gripper: no finger feedback, a missed peg is not detected
+        if self.uf is not None:         # Lite 6 gripper: no finger feedback, a missed mark is not detected
             try:
                 ok = self.uf.gripper(close)
             except SessionError as e:
@@ -193,8 +183,6 @@ class ChallengeNode(Node):
                 return True
             self.get_logger().error(f'no gripper controller on {g["topic"]} (simulation started with add_gripper:=true?)')
             return False
-        if not close and self.sim:
-            self.sim.detach()
         point = JointTrajectoryPoint(positions=[target], time_from_start=_duration(float(g['time'])))
         self.gripper_pub.publish(JointTrajectory(joint_names=[g['joint']], points=[point]))
         t0, last, still = self.now(), None, 0.0
@@ -211,20 +199,8 @@ class ChallengeNode(Node):
                 break
         f = self.finger if self.finger is not None else float('nan')
         self.get_logger().info(f'gripper {"closed" if close else "open"}: finger {f * 1000:.1f} mm')
-        if close and expect_piece and self.sim:         # simulation: the attached piece decides
-            if not (f > float(g['empty_below'])):
-                self.get_logger().warn(f'simulation: fingers at {f * 1000:.1f} mm (the box fingers miss the peg)')
-            if not self.sim.attach():
-                self.get_logger().error('GRASP FAILURE: no piece under the tips')
-                return False
-            # the joint holds the piece: the fingers let go of the peg (fingers in contact with a piece
-            # fixed to link6 pulled the arm off its path, up to 30 deg), so they open while carrying
-            hold = float(g['open'])
-            self.gripper_pub.publish(JointTrajectory(joint_names=[g['joint']], points=[
-                JointTrajectoryPoint(positions=[hold], time_from_start=_duration(0.2))]))
-            return True
         if close and expect_piece and not (f > float(g['empty_below'])):
-            self.get_logger().error(f'GRASP FAILURE: fingers closed to {f * 1000:.1f} mm, no peg between them')
+            self.get_logger().error(f'GRASP FAILURE: fingers closed to {f * 1000:.1f} mm, no mark between them')
             return False
         return True
 
@@ -239,7 +215,7 @@ class ChallengeNode(Node):
                 ok = self.execute(arg, f'{name} [{k}]', carrying=carrying)
             if not ok or self.stopped:
                 self.get_logger().error(f'{name}: aborted at step {k} ({kind})')
-                if not self.stopped:                  # FR-09: retreat to home
+                if not self.stopped:                  # FR-07: retreat to home
                     if self.uf is not None and self.uf.fault() and not self.open_session():
                         return False                  # the controller refuses: stays where it is
                     self.gripper(False)
@@ -272,13 +248,13 @@ class ChallengeNode(Node):
                     outcome = 'stopped'
                     break
                 fault = self.uf.fault() if self.uf is not None else None
-                if fault:                               # FR-09: controller error during the motion
+                if fault:                               # FR-07: controller error during the motion
                     self.hold()
                     outcome = f'fault: {fault}'
                     self.get_logger().error(f'{name}: {fault}')
                     break
-                # FR-09: carrying a piece, fingers closing below the peg = the piece slipped out
-                if carrying and not self.sim and self.finger is not None and self.finger < float(self.cfg['gripper']['empty_below']):
+                # FR-07: carrying a mark, fingers closing below the handle = the mark slipped out
+                if carrying and self.finger is not None and self.finger < float(self.cfg['gripper']['empty_below']):
                     self.hold()
                     outcome = 'grasp lost'
                     self.get_logger().error(f'{name}: GRASP LOST, fingers at {self.finger * 1000:.1f} mm')
@@ -299,7 +275,7 @@ class ChallengeNode(Node):
                     outcome = 'timeout'
                     self.hold()
                     break
-        except (KeyboardInterrupt, Exception) as e:     # Ctrl+C: hold, still log (FR-10)
+        except (KeyboardInterrupt, Exception) as e:     # Ctrl+C: hold, still log (FR-08)
             self.hold()
             outcome = 'stopped (Ctrl+C)' if isinstance(e, KeyboardInterrupt) else f'error: {e}'
         meas, self.recording = self.recording, None
@@ -332,26 +308,23 @@ class ChallengeNode(Node):
             return True
         return self.execute(self.joint_plan(q_h), 'home')
 
-    # --- primitives --------------------------------------------------------------
-    def slide(self, o, d):
-        """P1 from home to home (FR-07: a rejected plan moves nothing)."""
-        plan = plan_slide(self.board, self.cfg, o, d)
-        if not plan.ok:
-            self.execute(plan, f'slide {o} {d}')
-            return False
-        return self.go_home() and self.gripper(True) and self.execute(plan, f'slide {o} {d}')
-
-    def run_transfers(self, transfers, name):
-        """P2 / P3: plan every transfer first (FR-07), then execute them from home to home."""
+    # --- primitive P1 -------------------------------------------------------------
+    def place(self, supply, cell, name=None):
+        """P1 from home to home: plan it all first (FR-05 b, FR-07), then execute."""
         b = self.board
-        steps, ok, reason = plan_steps(b, self.cfg, manipulation_steps(b, self.cfg, transfers), home_q(b, self.cfg))
+        name = name or f'place {supply} {cell}'
+        try:
+            steps = place_steps(b, self.cfg, supply, cell)
+            steps, ok, reason = plan_steps(b, self.cfg, steps, home_q(b, self.cfg))
+        except ValueError as e:
+            ok, reason = False, str(e)
         if not ok:
             self.get_logger().error(f'{name}: REJECTED, nothing sent: {reason}')
             self.log(name, Plan().fail(reason), [], 'rejected', reason)
             return False
         return self.go_home() and self.run_steps(steps, name)
 
-    # --- logs (FR-10) -------------------------------------------------------------
+    # --- logs (FR-08) -------------------------------------------------------------
     def log(self, name, plan, meas, outcome, reason=''):
         stamp = time.strftime('%Y%m%d_%H%M%S')
         base = os.path.join(self.log_dir, f'{stamp}_{name.replace(" ", "_")}')
@@ -367,7 +340,7 @@ class ChallengeNode(Node):
                 for t, q, fg in meas:
                     finger = '' if fg is None else f'{fg:.6f}'
                     f.write(f'{t:.4f},' + ','.join(f'{v:.6f}' for v in q) + f',{finger}\n')
-        if self.uf is not None:          # controller codes of this command (T-14)
+        if self.uf is not None:          # controller codes of this command (T-08 d)
             st = self.uf.state
             calls = ' '.join(f'{n}:{r}' for n, _, r in self.uf.calls)
             reason = (reason + ' ' if reason else '') + (
@@ -386,75 +359,74 @@ class ChallengeNode(Node):
 
 
 def game_command(node, args):
-    """game new | show | opponent MOVE | robot [MOVE]   (state in game.file, FR-08)."""
+    """game new X|O [--empty x2,o3] | show | opponent CELL | robot [CELL]   (state in game.file)."""
     path = os.path.expanduser(node.cfg['game']['file'])
     if args[0] == 'new':
-        Game().save(path)
+        if len(args) < 2:
+            print(game_command.__doc__)
+            return 1
+        empty = []
+        if '--empty' in args:
+            k = args.index('--empty')
+            empty = [e for e in (args[k + 1] if k + 1 < len(args) else '').split(',') if e]
+        try:
+            g = Game.new(args[1], empty)
+        except ValueError as e:
+            print(f'REFUSED: {e}')
+            return 1
+        g.save(path)
         print(f'new game in {path}')
-        print(Game().text())
+        print(g.show())
         return 0
     if not os.path.exists(path):
-        print(f'no game in {path}: start one with  game new')
+        print(f'no game in {path}: start one with  game new X|O')
         return 1
     g = Game.load(path)
-    side = 'white' if g.turn == 'w' else 'black'
     if args[0] == 'show':
-        print(g.text())
-        w = g.winner()
-        print(f'{side} to move; legal: ' + ', '.join(str(m) for m in g.legal_moves())
-              + (f'  -- game over, {"white" if w == "w" else "black"} wins' if w else ''))
+        print(g.show())
         return 0
-    if args[0] not in ('opponent', 'robot'):
-        print(game_command.__doc__)
-        return 1
-    if g.winner():
-        print('game over')
-        return 1
-    try:                                                # FR-08: validate, refuse an illegal move
-        move = g.parse_move(args[1]) if len(args) > 1 else g.legal_moves()[0]
+    if args[0] == 'opponent' and len(args) == 2:      # the opponent placed a mark by hand: validate it
+        try:
+            g.opponent(args[1])
+        except ValueError as e:
+            node.get_logger().error(f'REFUSED, nothing moves: {e}')
+            node.log(f'game opponent {args[1]}', Plan().fail(str(e)), [], 'refused', str(e))
+            return 1
+        g.save(path)
+        node.log(f'game opponent {args[1]}', Plan(), [], 'recorded')
+        print(g.show())
+        if g.result() is not None:
+            print(f'GAME OVER: {g.outcome_text()}')
+        return 0
+    if args[0] == 'robot':
+        return robot_move(node, g, path, args[1] if len(args) > 1 else None)
+    print(game_command.__doc__)
+    return 1
+
+
+def robot_move(node, g, path, cell=None):
+    """The robot's turn: choose (or check) the cell, take the next occupied supply place, P1."""
+    try:
+        cell = cell.strip().lower() if cell else g.choose()
+        reason = g.check(cell, g.robot_mark)
+        if reason:
+            raise ValueError(reason)
+        slot = g.next_supply()                        # FR-05 c: an empty supply is refused here
     except ValueError as e:
-        node.get_logger().error(f'REFUSED ({side} to move): {e}')
-        node.log(f'game {args[0]} {args[1] if len(args) > 1 else ""}', Plan().fail(str(e)), [], 'refused', str(e))
+        node.get_logger().error(f'REFUSED, nothing moves: {e}')
+        node.log(f'game robot {cell or ""}', Plan().fail(str(e)), [], 'refused', str(e))
         return 1
-    if args[0] == 'opponent':                           # the opponent moved by hand: record it
-        g.apply(move)
-        g.save(path)
-        print(f'{side}: {move} recorded\n{g.text()}')
-        return 0
-    ok = robot_move(node, g, move)
-    if ok:
-        g.save(path)
-        print(f'{side}: {move} played\n{g.text()}')
-    return 0 if ok else 1
-
-
-def robot_move(node, g, move):
-    """Play `move` on the cell; update the bin and reserve counters of g (not saved here)."""
-    b, cfg = node.board, node.cfg
-    colour_ = g.board[move.path[0]].lower()
-    promote = g.promotes(move)
-    name = f'game {move}'
-    if move.is_capture:
-        transfers, _ = capture_transfers(b, cfg, move.path, promote, g.bin_used, colour_, g.reserve_used[colour_])
-        ok = node.run_transfers(transfers, name)
-    else:
-        o, d = move.path
-        clear = slide_clearance(b, cfg, o, d, set(g.board))
-        if clear >= float(cfg['game']['clearance']):
-            print(f'{move}: P1 slide (fingers clear of the other pieces by {clear * 1000:.1f} mm)')
-            ok = node.slide(o, d)
-        else:
-            print(f'{move}: pick and place (a slide would hit a neighbour: {clear * 1000:.1f} mm)')
-            ok = node.run_transfers([(b.centre_b(o), b.centre_b(d))], name + ' (pick and place)')
-        if ok and promote:
-            ok = node.run_transfers(promotion_transfers(b, d, g.bin_used, colour_, g.reserve_used[colour_]),
-                                    name + ' promotion')
-    if ok:
-        g.bin_used += len(move.captured) + (1 if promote else 0)
-        if promote:
-            g.reserve_used[colour_] += 1
-        g.apply(move)
-    return ok
+    print(f'robot plays {g.robot_mark} on {cell}, from supply place {slot}', flush=True)
+    if not node.wait_ready() or not node.open_session():
+        return 1
+    if not node.place(slot, cell, f'game robot {slot} {cell}'):
+        return 1
+    g.robot(cell, slot)
+    g.save(path)
+    print(g.show())
+    if g.result() is not None:
+        print(f'GAME OVER: {g.outcome_text()}')
+    return 0
 
 
 def main(args=None):
@@ -465,11 +437,11 @@ def main(args=None):
     try:
         if not argv:
             print(__doc__)
-        elif argv[0] == 'game' and len(argv) >= 2 and argv[1] != 'robot':     # no arm motion
+        elif argv[0] == 'game' and len(argv) >= 2:      # validated before the arm is touched (FR-06)
             code = game_command(node, argv[1:])
         elif not node.wait_ready():
             pass
-        elif argv[0] not in ('where',) and not node.open_session():     # FR-01 before any motion
+        elif argv[0] != 'where' and not node.open_session():     # FR-01 before any motion
             pass
         elif argv[0] == 'session':
             code = 0
@@ -483,38 +455,18 @@ def main(args=None):
         elif argv[0] == 'gripper' and len(argv) == 2 and argv[1] in ('open', 'close'):
             code = 0 if node.gripper(argv[1] == 'close') else 1
         elif argv[0] == 'goto' and len(argv) == 3:
-            sq, h = argv[1].lower(), float(argv[2])
+            w, h = argv[1].lower(), float(argv[2])
+            place = [float(v) for v in w.split(',')] if ',' in w else w
             if node.go_home():
-                plan = plan_goto(node.board, node.cfg, sq, h, home_q(node.board, node.cfg))
-                code = 0 if node.execute(plan, f'goto {sq} {h}') else 1
+                plan = plan_goto(node.board, node.cfg, place, h, home_q(node.board, node.cfg))
+                code = 0 if node.execute(plan, f'goto {w} {h}') else 1
                 T = tcp_from_q(node.q, node.cfg)
                 p_b = (np.linalg.inv(node.board.T) @ T)[:3, 3]
                 print(f'TCP board (measured) {np.round(p_b * 1000, 1).tolist()} mm, commanded height {h * 1000:.1f} mm')
-        elif argv[0] in ('capture', 'transfer') and len(argv) >= 3:
-            b = node.board
-            words = [w.lower() for w in argv[1:]]
-            promote = '--promote' in words
-            words = [w for w in words if w != '--promote']
-            if argv[0] == 'capture':                    # P2 chain, then P3 removal / promotion
-                transfers, captured = capture_transfers(b, node.cfg, words, promote)
-                name = 'capture ' + '-'.join(words) + (' promote' if promote else '')
-                print(f'captured: {captured}')
-            else:                                       # pick and place: square, binK, reserve_wK, reserve_bK
-                def where(w):
-                    if w.startswith('bin'):
-                        return b.bin_slot(int(w[3:] or 0))
-                    if w.startswith('reserve_'):
-                        return b.reserve[w[8]][int(w[9:] or 0)]
-                    return b.centre_b(w)
-                transfers = [(where(words[0]), where(words[1]))]
-                name = f'transfer {words[0]} {words[1]}'
-            code = 0 if node.run_transfers(transfers, name) else 1
+        elif argv[0] == 'place' and len(argv) == 3:
+            code = 0 if node.place(argv[1].lower(), argv[2].lower()) else 1
         elif argv[0] == 'home':
             code = 0 if node.go_home() else 1
-        elif argv[0] == 'slide' and len(argv) == 3:
-            code = 0 if node.slide(argv[1].lower(), argv[2].lower()) else 1
-        elif argv[0] == 'game' and len(argv) >= 2:
-            code = game_command(node, argv[1:])
         else:
             print(__doc__)
     except KeyboardInterrupt:

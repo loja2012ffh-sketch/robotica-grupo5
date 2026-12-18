@@ -1,20 +1,20 @@
-"""Straight-line Cartesian motion with the velocity law, and primitive P1 (slide).
+"""Straight-line Cartesian motion with the velocity law, and primitive P1 (place a mark).
 
 A motion is a chain of straight segments of the TCP in the board frame. Each
 segment has a trapezoidal speed profile from v0 to v1 with cruise speed at most
 vmax and acceleration `accel`, so the speed is continuous from one segment to
-the next. The velocity law (Challenge 3.4, FR-04) comes from the chain itself:
+the next. The velocity law (Challenge 3.2, FR-04) comes from the chain itself:
 
-    transit   0      -> v_peak -> v_descent      free motion, peak v_peak
-    descent   v_descent ------> v_contact        monotonic decrease
-    approach  v_contact  (constant)              final approach segment, ends in contact
-    slide     v_contact -> v_slide -> 0          piece pushed to the destination
+    transit   0 -> v_peak -> v_descent       free motion at h_fly, peak v_peak
+    descent   v_descent -> v_contact         vertical, monotonic decrease
+    approach  v_contact (constant)           final approach segment, ends in contact
+                                             (the mark in the supply, the board)
 
 The chain is sampled every `dt`; every sample is solved by the inverse
 kinematics of LW2 (select_solution: nearest to the previous sample, so the arm
 configuration does not change along the motion) and checked: reachable inside
-the joint ranges (FR-07), joint speed below qdot_max and smallest singular value
-of the Jacobian above sigma_min (FR-09). A failed check rejects the whole plan
+the joint ranges (FR-05 b), joint speed below qdot_max and smallest singular value
+of the Jacobian above sigma_min (FR-07). A failed check rejects the whole plan
 before anything moves.
 """
 
@@ -167,79 +167,28 @@ def wrap_near(angle, ref, period=2 * math.pi):
     return ref + (angle - ref + period / 2) % period - period / 2
 
 
-# --- primitive P1 ----------------------------------------------------------------
-def finger_extents(cfg):
-    """Half sizes (along the push, across it) of the closed fingers, turned by push_yaw, plus the contact margin."""
-    tool = cfg['tool']
-    hx, hy = float(tool['half_x']), float(tool['half_y'])
-    c, s = abs(math.cos(math.radians(float(tool['push_yaw_deg'])))), abs(math.sin(math.radians(float(tool['push_yaw_deg']))))
-    m = float(tool.get('margin', 0.0))
-    return hx * c + hy * s + m, hx * s + hy * c + m
+# --- touching and survey ---------------------------------------------------------
 
 
-def slide_segments(board, cfg, origin, dest):
-    """Segments of P1: home -> behind the piece -> push it from `origin` to `dest` -> home."""
-    if not (board.is_dark(origin) and board.is_dark(dest)):
-        raise ValueError('both squares must be dark')
-    v, h, tool, piece, push = cfg['velocity'], cfg['heights'], cfg['tool'], cfg['piece'], cfg['push']
-    c_o, c_d = board.centre_b(origin), board.centre_b(dest)
-    u = c_d - c_o
-    if np.linalg.norm(u) < 1e-6:
-        raise ValueError('origin and destination are the same square')
-    u = u / np.linalg.norm(u)
-    back = float(piece['radius']) + finger_extents(cfg)[0]          # TCP axis to piece centre at contact
-    p_home, hd_home = home_in_board(cfg)
-    # The closed gripper is symmetric: a heading and the same heading + period push alike,
-    # so the one nearest to the home heading is used (smallest wrist rotation).
-    heading = wrap_near(math.atan2(u[1], u[0]) + math.radians(float(tool['push_yaw_deg'])), hd_home,
-                        math.radians(float(tool['heading_period_deg'])))
 
-    def at(xy, z):
-        return np.array([xy[0], xy[1], z])
-
-    hp, ht = float(h['h_push']), float(h['h_transit'])
-    standoff = c_o - u * (back + float(push['gap']))
-    contact = c_o - u * back
-    end = c_d - u * (back - float(push.get('overtravel', 0.0)))
-    retract = end - u * float(push['retract'])
-    vp, vd, vc, vs = (float(v[k]) for k in ('v_peak', 'v_descent', 'v_contact', 'v_slide'))
-    return [
-        Segment('transit', p_home, at(standoff, ht), 0.0, vd, vp, hd_home, heading),
-        Segment('descent', at(standoff, ht), at(standoff, hp), vd, vc, vd, heading, heading),
-        Segment('approach', at(standoff, hp), at(contact, hp), vc, vc, vc, heading, heading),
-        Segment('slide', at(contact, hp), at(end, hp), vc, 0.0, vs, heading, heading),
-        Segment('retract', at(end, hp), at(retract, hp), 0.0, 0.0, vs, heading, heading),
-        Segment('ascend', at(retract, hp), at(retract, ht), 0.0, 0.0, vp, heading, heading),
-        Segment('return', at(retract, ht), p_home, 0.0, 0.0, vp, heading, hd_home),
-    ]
-
-
-def plan_slide(board, cfg, origin, dest):
-    """Plan of P1 from home to home, or a failed plan with the reason (FR-07, FR-09)."""
-    try:
-        segments = slide_segments(board, cfg, origin, dest)
-    except ValueError as e:
-        return Plan().fail(str(e))
-    return plan_segments(board, cfg, segments, home_q(board, cfg))
-
-
-def plan_goto(board, cfg, square, h, q_start):
-    """From home, transit above `square` and descend to the TCP height h above the board; stay there."""
+def plan_goto(board, cfg, place, h, q_start):
+    """From home, transit above `place` (cell, supply place or [x, y] in {B}) and descend to the
+    TCP height h above the board; stay there (touching the reference points, T-01)."""
     hd = cfg['heights']
     v = cfg['velocity']
     p_home, hd_home = home_in_board(cfg)
     try:
-        c = board.centre_b(square)
+        c = np.asarray(place, dtype=float) if not isinstance(place, str) else board.place_b(place)
     except ValueError as e:
         return Plan().fail(str(e))
-    ht = float(hd['h_transit'])
+    ht = float(hd['h_fly'])
     top, bottom = np.array([c[0], c[1], max(ht, h)]), np.array([c[0], c[1], h])
     segments = [Segment('transit', p_home, top, 0.0, 0.0, float(v['v_peak']), hd_home, hd_home),
                 Segment('descent', top, bottom, 0.0, 0.0, float(v['v_descent']), hd_home, hd_home)]
     return plan_segments(board, cfg, segments, q_start)
 
 
-# --- primitives P2 and P3: grasp, fly, place ---------------------------------------
+# --- primitive P1: grasp in the supply, fly, place on the cell ----------------------
 def _approach_down(at_xy, h_from, h_to, gap, v, heading):
     """Descent from h_from to h_to + gap (v_descent -> v_contact), then gap at v_contact (FR-04)."""
     vd, vc = float(v['v_descent']), float(v['v_contact'])
@@ -253,7 +202,7 @@ def _approach_down(at_xy, h_from, h_to, gap, v, heading):
 def transfer_steps(board, cfg, p_from, heading_from, src_xy, dst_xy, heading):
     """Steps that move the piece at src_xy (board frame) to dst_xy, starting at TCP p_from.
 
-    Returns a list of ('move', [segments]) and ('grip', 'open'|'close'), and the TCP at the end
+    Returns a list of ('move', [segments]) and ('grip', 'open'|'close'|'release'), and the TCP at the end
     (above dst_xy at h_fly, gripper open).
     """
     v, h, g = cfg['velocity'], cfg['heights'], cfg['grasp']
@@ -269,21 +218,11 @@ def transfer_steps(board, cfg, p_from, heading_from, src_xy, dst_xy, heading):
              ('move', [Segment('lift', np.array([src_xy[0], src_xy[1], hg]), above_src, 0.0, 0.0, vd, heading, heading),
                        Segment('fly', above_src, above_dst, 0.0, vd, vp, heading, heading)]
               + _approach_down(dst_xy, hf, h_place, gap, v, heading)),
-             ('grip', 'open'),
+             ('grip', 'release'),
              ('move', [Segment('retract', np.array([dst_xy[0], dst_xy[1], h_place]), above_dst, 0.0, 0.0, vd,
                                heading, heading)])]
     return steps, above_dst
 
-
-def capture_route(board, squares):
-    """Captured squares of a chain capture squares[0] -> squares[1] -> ... (one diagonal jump each)."""
-    captured = []
-    for a, b in zip(squares[:-1], squares[1:]):
-        (ia, ja), (ib, jb) = board.parse(a), board.parse(b)
-        if abs(ib - ia) != 2 or abs(jb - ja) != 2:
-            raise ValueError(f'{a}->{b} is not a capture jump (two squares diagonally)')
-        captured.append('abcdefgh'[(ia + ib) // 2] + str((ja + jb) // 2 + 1))
-    return captured
 
 
 def plan_steps(board, cfg, steps, q_start):
@@ -306,9 +245,9 @@ def plan_steps(board, cfg, steps, q_start):
 
 
 def manipulation_steps(board, cfg, transfers):
-    """Home -> every (src_xy, dst_xy) transfer in turn -> home: the steps of P2 / P3."""
+    """Home -> every (src_xy, dst_xy) transfer in turn -> home: the steps of P1."""
     p_home, hd_home = home_in_board(cfg)
-    heading = hd_home                       # fingers close along the board y axis, away from diagonal neighbours
+    heading = hd_home                       # the same heading at every place: no wrist turn in flight
     steps, p, hd = [], p_home, hd_home
     for src, dst in transfers:
         st, p = transfer_steps(board, cfg, p, hd, src, dst, heading)
@@ -318,42 +257,6 @@ def manipulation_steps(board, cfg, transfers):
     return steps
 
 
-def capture_transfers(board, cfg, squares, promote=False, bin_used=0, colour='w', reserve_used=0):
-    """Transfers of a capture turn: the jumps (P2), then the captured pieces to the bin, then the
-    promotion exchange if asked (P3: the man to the bin, a dama from the reserve)."""
-    captured = capture_route(board, squares)
-    c = [board.centre_b(sq) for sq in squares]
-    transfers = list(zip(c[:-1], c[1:]))                                    # P2, chain without going home
-    transfers += [(board.centre_b(sq), board.bin_slot(bin_used + k)) for k, sq in enumerate(captured)]
-    if promote:
-        transfers += promotion_transfers(board, squares[-1], bin_used + len(captured), colour, reserve_used)
-    return transfers, captured
-
-
-def promotion_transfers(board, sq, bin_slot, colour, reserve_used):
-    """P3 promotion: the man on sq to the bin, a dama of `colour` from the reserve to sq."""
-    return [(board.centre_b(sq), board.bin_slot(bin_slot)),
-            (board.reserve[colour][reserve_used], board.centre_b(sq))]
-
-
-def slide_clearance(board, cfg, origin, dest, occupied):
-    """Smallest distance (m) between the closed fingers, swept from the standoff to the end of the
-    slide, and the disc of any other piece; negative = collision: then P1 cannot be used."""
-    tool, piece, push = cfg['tool'], cfg['piece'], cfg['push']
-    c_o, c_d = board.centre_b(origin), board.centre_b(dest)
-    u = (c_d - c_o) / np.linalg.norm(c_d - c_o)
-    n = np.array([-u[1], u[0]])
-    hx, hy = finger_extents(cfg)
-    back = float(piece['radius']) + hx
-    a0 = -(back + float(push['gap'])) - hx                  # along u from the origin centre
-    a1 = float(np.linalg.norm(c_d - c_o)) - back + float(push.get('overtravel', 0.0)) + hx
-    best = math.inf
-    for sq in occupied:
-        if sq == origin:
-            continue
-        d = board.centre_b(sq) - c_o
-        a, b = float(d @ u), float(d @ n)
-        da = max(a0 - a, 0.0, a - a1)
-        db = max(abs(b) - hy, 0.0)
-        best = min(best, math.hypot(da, db) - float(piece['radius']))
-    return best
+def place_steps(board, cfg, supply, cell):
+    """P1: the mark at supply place `supply` onto `cell`, from home to home."""
+    return manipulation_steps(board, cfg, [(board.place_b(supply), board.centre_b(cell))])

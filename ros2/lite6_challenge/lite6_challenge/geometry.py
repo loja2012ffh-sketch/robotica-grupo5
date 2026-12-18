@@ -4,13 +4,15 @@ Frames
 ------
 {S}  link_base of the robot (the frame of the forward kinematics, {0}).
 {6}  flange, the last frame of forward_kinematics().
-{T}  TCP: {6} translated by tool.length along z6 (tip of the closed gripper).
-{B}  board: origin at the centre of the playing area, on the playing surface;
-     x from White's side to Black's side, y towards the a-file, z up.
-     Square (file i, rank j), counted from 0: centre (x, y) = ((j - 3.5) s, (3.5 - i) s).
+{T}  TCP: {6} translated by tool.length along z6 (tips of the closed gripper).
+{B}  board: origin at the centre of the grid, on the surface the marks stand on (the table);
+     x from the robot outwards, y to the robot's left, z up.
+     Cell (file i = a..c from the robot's left, rank j = 1..3 outwards), counted from 0:
+     centre (x, y) = ((j - 1) c, (1 - i) c), c = 60 mm.
 
-Every TCP pose used by the primitives is built in {B} (position and heading in
-the board plane, tool axis along -z_B) and mapped to {S} with S_B T.
+S_B T is fitted (least squares) to the reference points touched with the TCP (board.reference:
+their place in {B} and the TCP read with `challenge where`). Every TCP pose of the primitive is
+built in {B} (position, heading in the board plane, tool axis along -z_B) and mapped to {S}.
 """
 
 import math
@@ -18,10 +20,7 @@ import os
 
 import numpy as np
 
-FILES = 'abcdefgh'
-
-# Corners of the 240 mm playing area in {B}, for the touched reference points.
-CORNERS = {'a1': (-1.0, 1.0), 'h1': (-1.0, -1.0), 'a8': (1.0, 1.0), 'h8': (1.0, -1.0)}
+FILES = 'abc'
 
 
 # --- configuration -----------------------------------------------------------
@@ -84,42 +83,40 @@ def fit_frame(model_points, measured_points):
 
 
 class Board:
-    """The board frame S_B T and every pose the primitives need, in {S}."""
+    """The board frame S_B T and every place the primitive needs: cells and supply places."""
 
     def __init__(self, cfg):
         b = cfg['board']
-        self.square = float(b['square'])
-        half = 4.0 * self.square
-        names = list(b['touch_points'])
-        model = [[CORNERS[n][0] * half, CORNERS[n][1] * half, 0.0] for n in names]
-        measured = [b['touch_points'][n] for n in names]
+        self.cell = float(b['cell'])
+        ref = b['reference']
+        model = [r['board'] for r in ref.values()]
+        measured = [r['base'] for r in ref.values()]
         self.T, self.residual = fit_frame(model, measured)
-        self.reserve = {c: [np.array(p, dtype=float) for p in v] for c, v in b['reserve'].items()}
-        self.bin = np.array(b['bin'], dtype=float)
-        self.bin_pitch = float(b.get('bin_pitch', 0.03))
-        self.bin_columns = int(b.get('bin_columns', 5))
+        self.supply = {name: np.array(xy, dtype=float) for name, xy in b['supply'].items()}
 
-    def bin_slot(self, k):
-        """Place of the k-th captured piece in the bin (board frame x, y)."""
-        return self.bin + self.bin_pitch * np.array([k % self.bin_columns, k // self.bin_columns])
-
-    # squares
+    # cells
     @staticmethod
     def parse(name):
         name = name.strip().lower()
-        if len(name) != 2 or name[0] not in FILES or name[1] not in '12345678':
-            raise ValueError(f'not a square: {name!r}')
+        if len(name) != 2 or name[0] not in FILES or name[1] not in '123':
+            raise ValueError(f'not a cell: {name!r} (a1 .. c3)')
         return FILES.index(name[0]), int(name[1]) - 1
 
     @staticmethod
-    def is_dark(name):
-        i, j = Board.parse(name)
-        return (i + j) % 2 == 0
+    def cells():
+        return [f + str(r + 1) for r in range(3) for f in FILES]
 
     def centre_b(self, name):
-        """Centre of a square on the playing surface, in {B} (x, y)."""
+        """Centre of a cell on the surface the marks stand on, in {B} (x, y)."""
         i, j = self.parse(name)
-        return np.array([(j - 3.5) * self.square, (3.5 - i) * self.square])
+        return np.array([(j - 1) * self.cell, (1 - i) * self.cell])
+
+    def place_b(self, name):
+        """(x, y) in {B} of a cell (a1..c3) or a supply place (x1..x5, o1..o4)."""
+        name = name.strip().lower()
+        if name in self.supply:
+            return self.supply[name].copy()
+        return self.centre_b(name)
 
     # board -> base
     def to_base(self, xy, h):
@@ -129,6 +126,3 @@ class Board:
     def tcp_pose(self, xy, h, heading):
         """S_TCP T: TCP at (x, y, h) in {B}, tool axis along -z_B, x axis at `heading` in {B}."""
         return self.T @ transform(tool_down(heading), [xy[0], xy[1], h])
-
-    def dark_squares(self):
-        return [f + str(r + 1) for r in range(8) for f in FILES if self.is_dark(f + str(r + 1))]

@@ -1,71 +1,53 @@
-"""Tests of the declared rule set (run: python3 -m pytest src/lite6_challenge/test)."""
+import pytest
+
 from lite6_challenge.rules import Game
 
 
-def moves(g):
-    return [str(m) for m in g.legal_moves()]
+def test_turns_and_illegal_moves():
+    g = Game.new('O')
+    assert g.check('b2', 'O') is not None          # X plays first
+    g.opponent('b2')
+    for cell, why in (('b2', 'occupied'), ('d4', 'not a cell'), ('a4', 'not a cell')):
+        with pytest.raises(ValueError, match=why):
+            g.robot(cell, 'o1')
+    with pytest.raises(ValueError, match='turn'):
+        g.opponent('a1')                           # opponent twice
 
 
-def test_opening():
-    g = Game()
-    assert len(g.board) == 24 and g.turn == 'w'
-    assert moves(g) == ['a3-b4', 'c3-b4', 'c3-d4', 'e3-d4', 'e3-f4', 'g3-f4', 'g3-h4']
+def test_win_loss_draw():
+    g = Game.new('X')
+    for r, o in (('a1', 'a3'), ('b1', 'b3')):
+        g.robot(r, 'x1')
+        g.opponent(o)
+    assert g.choose() == 'c1'                      # wins now
+    g.robot('c1', 'x3')
+    assert g.result() == 'X' and g.outcome_text() == 'ROBOT WINS'
+    with pytest.raises(ValueError, match='over'):
+        g.opponent('c3')
+
+    g = Game.new('X')
+    for r, o in (('a1', 'a3'), ('b1', 'b3')):
+        g.robot(r, 'x1')
+        g.opponent(o)
+    g.robot('c2', 'x3')
+    g.opponent('c3')
+    assert 'LOSES' in g.outcome_text()
+
+    g = Game.new('X')
+    for k, cell in enumerate(['a1', 'b2', 'c1', 'b1', 'b3', 'a2', 'c2', 'c3', 'a3']):
+        (g.robot(cell, None) if k % 2 == 0 else g.opponent(cell))
+    assert g.result() == 'draw'
 
 
-def test_capture_is_compulsory():
-    g = Game({'c3': 'w', 'd4': 'b', 'a1': 'w'}, 'w')
-    assert moves(g) == ['c3xe5']
-    try:
-        g.parse_move('a1-b2')
-        assert False
-    except ValueError as e:
-        assert 'compulsory' in str(e)
-
-
-def test_man_captures_backwards():
-    g = Game({'e5': 'w', 'd4': 'b'}, 'w')
-    assert moves(g) == ['e5xc3']
-
-
-def test_chain_and_majority():
-    # c3 takes d4 then f6 (2); a1 takes b2 only (1): majority -> only the chain
-    g = Game({'c3': 'w', 'd4': 'b', 'f6': 'b', 'a3': 'w', 'b4': 'b', 'c5': 'b'}, 'w')
-    assert moves(g) == ['c3xe5xg7']
-    g.apply(g.parse_move('c3xe5xg7'))
-    assert set(g.board) == {'g7', 'a3', 'b4', 'c5'} and g.turn == 'b'
-
-
-def test_same_piece_not_jumped_twice_and_captured_block():
-    # four men around e3: the ring c3-e5-g3-e1-c3 takes each once and lands back on the vacated c3
-    g = Game({'c3': 'w', 'd4': 'b', 'f4': 'b', 'f2': 'b', 'd2': 'b'}, 'w')
-    for m in g.legal_moves():
-        assert len(set(m.captured)) == len(m.captured)
-    assert [str(m) for m in g.legal_moves()] == ['c3xe1xg3xe5xc3', 'c3xe5xg3xe1xc3']
-
-
-def test_promotion_only_at_end_of_move():
-    g = Game({'c7': 'w', 'h1': 'b'}, 'w')
-    m = g.parse_move('c7-d8')
-    assert g.promotes(m)
-    g.apply(m)
-    assert g.board['d8'] == 'W'
-
-
-def test_single_square_dama():
-    g = Game({'d4': 'W', 'h8': 'b'}, 'w')
-    assert moves(g) == ['d4-c3', 'd4-c5', 'd4-e3', 'd4-e5']
-
-
-def test_illegal_refused():
-    g = Game()
-    for bad, why in (('c3-c4', 'illegal'), ('d4-e5', 'no piece'), ('b6-a5', 'white to move')):
-        try:
-            g.parse_move(bad)
-            assert False, bad
-        except ValueError as e:
-            assert why in str(e), (bad, str(e))
-
-
-def test_winner():
-    g = Game({'a1': 'w', 'b2': 'b', 'c3': 'b'}, 'w')     # white blocked
-    assert g.winner() == 'b'
+def test_block_and_supply():
+    g = Game.new('O', empty=['o1', 'o3'])
+    g.opponent('a1')
+    g.robot('b2', g.next_supply())                 # o2
+    g.opponent('b1')
+    assert g.choose() == 'c1'                      # blocks
+    assert g.next_supply() == 'o4'
+    assert 'empty' in g.supply_check('o2')
+    g.robot('c1', 'o4')
+    g.opponent('a2')
+    with pytest.raises(ValueError, match='supply is empty'):
+        g.next_supply()

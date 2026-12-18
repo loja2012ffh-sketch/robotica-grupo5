@@ -15,12 +15,12 @@ setup(
     zip_safe=True,
     maintainer='grupo5',
     maintainer_email='grupo5@example.com',
-    description='Challenge: draughts with the UFACTORY Lite 6 (Robotics 02000537).',
+    description='Challenge: tic-tac-toe with the UFACTORY Lite 6 (Robotics 02000537).',
     license='MIT',
     entry_points={
         'console_scripts': [
             'challenge = lite6_challenge.node:main',
-            'challenge_check = lite6_challenge.check:main',
+            'challenge_survey = lite6_challenge.survey:main',
         ],
     },
 )
