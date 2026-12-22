@@ -149,11 +149,16 @@ class UFactory:
         on = self.call('get_reduced_mode', GetInt16).data
         if on != 1:
             raise SessionError(f'reduced mode reads {on} after set_reduced_mode(1)')
-        load = s['tcp_load']
-        self.call('set_tcp_load', SetTcpLoad, weight=float(load['weight_kg']),
-                  center_of_gravity=[float(v) for v in load['center_of_gravity_mm']])
+        try:                                # a stop must not switch the gripper off: it would drop the mark
+            self.call('config_tgpio_reset_when_stop', SetInt16, data=0)
+        except SessionError as e:
+            self.node.get_logger().warn(f'a stop may open the gripper: {e}')
         self.call('motion_enable', SetInt16ById, id=8, data=1)
         self.call('set_mode', SetInt16, data=SERVO_MODE)
+        self.call('set_state', SetInt16, data=READY)
+        load = s['tcp_load']                # refused (code 9) in the stopped state: only after set_state(0)
+        self.call('set_tcp_load', SetTcpLoad, weight=float(load['weight_kg']),
+                  center_of_gravity=[float(v) for v in load['center_of_gravity_mm']])
         self.call('set_state', SetInt16, data=READY)
         end = time.monotonic() + 2.0                        # the controller reports the new state
         while time.monotonic() < end:
@@ -171,6 +176,21 @@ class UFactory:
                  f'({rm["max_joint_speed_deg_s"]} deg/s, {rm["max_tcp_speed_mm_s"]} mm/s, '
                  f'boundary {list(rm["tcp_boundary_mm"])} mm), servo mode, ready')
         return time.monotonic() - t0
+
+    def servo_angles(self, timeout=0.3):
+        """Joint angles (rad) asked to the controller now, or None. While the driver deactivates the
+        trajectory controller (about 1 s after a stop) /joint_states repeats the last angles."""
+        from xarm_msgs.srv import GetFloat32List
+        cli = self.clients.get('get_servo_angle')
+        if cli is None:
+            cli = self.clients['get_servo_angle'] = self.node.create_client(GetFloat32List, f'{self.ns}/get_servo_angle')
+        if not cli.wait_for_service(timeout_sec=timeout):
+            return None
+        future = cli.call_async(GetFloat32List.Request())
+        rclpy.spin_until_future_complete(self.node, future, timeout_sec=timeout)
+        if not future.done() or future.result().ret != 0:
+            return None
+        return [float(v) for v in future.result().datas[:6]]
 
     # --- gripper ------------------------------------------------------------------
     def gripper(self, close, hold=False):

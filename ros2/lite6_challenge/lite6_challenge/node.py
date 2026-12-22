@@ -260,13 +260,19 @@ class ChallengeNode(Node):
         self.hold()
         self.latch(why)
         t_cmd = self.t_stop if self.t_stop is not None else self.now()
-        own = [(self.now(), self.q.copy())]
+        own = [] if self.uf is not None else [(self.now(), self.q.copy())]
         end = self.now() + 3.0
         try:
             while self.now() < end:
-                rclpy.spin_once(self, timeout_sec=0.02)
-                own.append((self.now(), self.q.copy()))
-                if self.recording:       # the samples since the stop command, also those before the hold
+                if self.uf is not None:     # robot: /joint_states freezes after a stop, ask the controller
+                    qr = self.uf.servo_angles()
+                    if qr is not None:
+                        own.append((self.now(), np.array(qr)))
+                        self.q = np.array(qr)
+                else:
+                    rclpy.spin_once(self, timeout_sec=0.02)
+                    own.append((self.now(), self.q.copy()))
+                if self.recording and self.uf is None:       # the samples since the stop command, also those before the hold
                     samples = [(t + self.t0, q) for t, q, *_ in self.recording if t + self.t0 >= t_cmd - 1e-3]
                 else:
                     samples = own

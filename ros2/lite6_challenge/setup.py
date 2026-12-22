@@ -22,6 +22,7 @@ setup(
             'challenge = lite6_challenge.node:main',
             'challenge_survey = lite6_challenge.survey:main',
             'challenge_analyse = lite6_challenge.analyse:main',
+            'challenge_stop = lite6_challenge.stop:main',
         ],
     },
 )

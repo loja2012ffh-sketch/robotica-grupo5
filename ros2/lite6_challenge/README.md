@@ -94,12 +94,15 @@ Parâmetros (`--ros-args -p nome:=valor`):
 Para parar, usar Ctrl+C no terminal do comando, ou noutro terminal:
 
 ```bash
-ros2 topic pub --once /challenge/stop std_msgs/msg/Empty {}
+ros2 run lite6_challenge challenge_stop
 ```
 
 O braço fica parado onde está e o tempo até movimento zero fica registado.
 A paragem fica **trancada**: no ficheiro `stop.file` e, no robô, também com `set_state(4)`.
 Qualquer comando que mexa é recusado até `challenge enable`.
+
+O `challenge_stop` abre-se antes do movimento, noutro terminal: cada ENTER envia a paragem logo
+(`ros2 topic pub --once /challenge/stop std_msgs/msg/Empty {}` faz o mesmo, mas demora cerca de 1 s a arrancar).
 
 Se a paragem apanhar uma marca na garra:
 - na simulação, um `place` seguinte é recusado;
@@ -186,4 +189,6 @@ entradas da ferramenta (`get_tgpio_digital`, `get_tgpio_analog`) não distinguem
 - **PR-06 (`game turn`):** 32–40 s na simulação, com o Gazebo a 0,6–0,9× do tempo real.
 - **T-08 b:** abortado com μ 0,0297 < 0,03 (q5 4,9°); casa em 3,6 s.
 - **T-08 c:** parado dentro de uma amostra (simulação); `home` recusado até `enable`.
+  No robô (22/12/2026), com a peça na garra, durante a subida: `stopped in 0.024 s`, peça segura, `home` recusado,
+  `enable` e `putdown x3` feitos. Falta medir a paragem no transporte, à velocidade de pico.
 - **Pega vazia:** GRASP FAILURE; casa 6,7 s depois.
