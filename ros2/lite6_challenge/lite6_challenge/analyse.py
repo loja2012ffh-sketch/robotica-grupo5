@@ -35,7 +35,13 @@ TRANSIT = ('transit', 'fly', 'return')
 
 def read_csv(path):
     with open(path, encoding='utf-8') as f:
-        return list(csv.DictReader(f))
+        rows = list(csv.reader(f))
+    out = []
+    for r in rows[1:]:
+        if len(r) == len(rows[0]) + 1 and r[3].startswith('turn '):    # logs before 22/12 17:15: comma in the outcome
+            r = r[:4] + [r[4] + ',' + r[5]] + r[6:]
+        out.append(dict(zip(rows[0], r)))
+    return out
 
 
 def load_motion(base, cfg, board):

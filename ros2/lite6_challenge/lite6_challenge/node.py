@@ -9,7 +9,7 @@
     ros2 run lite6_challenge challenge game robot [b2]   # the robot plays (its own choice if no cell)
     ros2 run lite6_challenge challenge game turn b2      # T-06: opponent's b2, then the robot's reply,
                                                          # timed from the input to home (PR-06)
-    ros2 run lite6_challenge challenge gripper close     # or open
+    ros2 run lite6_challenge challenge gripper close     # or open, or stop (robot: motor off)
     ros2 run lite6_challenge challenge singular          # T-08 b: a motion towards the wrist alignment,
                                                          # stopped before mu_min (FR-07), then home
     ros2 run lite6_challenge challenge goto b2 0.030     # TCP 30 mm above b2 (or x1, or X,Y in {B}), stays
@@ -86,7 +86,7 @@ class ChallengeNode(Node):
         self.t_stop = None              # node clock when the stop arrived (FR-08: stop time)
         self.stop_file = os.path.expanduser(self.cfg['stop']['file'])
         self.t_start_wall = None        # wall time when the logged motion started
-        self.recording = None           # list of (t, q) while a motion runs
+        self.recording = None           # list of (t, q, finger, effort) while a motion runs
         self.t0 = 0.0
         self.traj_pub = self.create_publisher(JointTrajectory, TRAJECTORY_TOPIC, 10)
         self.gripper_pub = self.create_publisher(JointTrajectory, self.cfg['gripper']['topic'], 10)
@@ -133,7 +133,7 @@ class ChallengeNode(Node):
             self.get_logger().info('not stopped: nothing to re-enable')
         return self.open_session()
 
-    def open_session(self):
+    def open_session(self, force=False):
         """FR-01 on the robot (nothing to do in simulation or in a dry run); refused while stopped."""
         why = self.latched()
         if why:
@@ -142,7 +142,7 @@ class ChallengeNode(Node):
         if self.uf is None:
             return True
         try:
-            self.uf.open()
+            self.uf.open(force)
             return True
         except SessionError as e:
             self.get_logger().error(f'SAFE SESSION FAILED, nothing moves: {e}')
@@ -162,7 +162,8 @@ class ChallengeNode(Node):
         if j in index:
             self.finger = float(msg.position[index[j]])
         if self.recording is not None:
-            self.recording.append((self.now() - self.t0, self.q.copy(), self.finger))
+            effort = [msg.effort[index[n]] for n in JOINT_NAMES] if len(msg.effort) == len(msg.name) else None
+            self.recording.append((self.now() - self.t0, self.q.copy(), self.finger, effort))
 
     def on_stop(self, _msg):
         self.get_logger().warn('STOP received')
@@ -220,7 +221,7 @@ class ChallengeNode(Node):
             return True
         if self.uf is not None:         # Lite 6 gripper: no finger feedback, a missed mark is not detected
             try:
-                ok = self.uf.gripper(close)
+                ok = self.uf.gripper(close, hold=expect_piece)
             except SessionError as e:
                 self.get_logger().error(f'gripper: {e}')
                 return False
@@ -266,7 +267,7 @@ class ChallengeNode(Node):
                 rclpy.spin_once(self, timeout_sec=0.02)
                 own.append((self.now(), self.q.copy()))
                 if self.recording:       # the samples since the stop command, also those before the hold
-                    samples = [(t + self.t0, q) for t, q, _ in self.recording if t + self.t0 >= t_cmd - 1e-3]
+                    samples = [(t + self.t0, q) for t, q, *_ in self.recording if t + self.t0 >= t_cmd - 1e-3]
                 else:
                     samples = own
                 if not samples:
@@ -405,6 +406,19 @@ class ChallengeNode(Node):
         plan.qdot_max = 1.875 * float(np.max(np.abs(q1 - q0))) / T
         return plan
 
+    def settle(self, timeout=2.0):
+        """Wait until the measured joints are still (< 0.02 deg over 0.3 s): the home angles of T-06."""
+        end, ref, since = time.monotonic() + timeout, None, 0.0
+        while time.monotonic() < end:
+            rclpy.spin_once(self, timeout_sec=0.05)
+            if self.q is None:
+                continue
+            if ref is None or np.max(np.abs(self.q - ref)) > math.radians(0.02):
+                ref, since = self.q.copy(), time.monotonic()
+            elif time.monotonic() - since > 0.3:
+                return True
+        return False
+
     def go_home(self, name='home', note_fn=None):
         """To home; from a low pose, first straight up to h_fly (a joint move from down there sweeps
         the marks next to the TCP off their cells)."""
@@ -427,7 +441,13 @@ class ChallengeNode(Node):
             self.log('home', Plan(t=[0.0], q=[q_h], p=[tcp_from_q(q_h, self.cfg)[:3, 3]], label=['home']),
                      [], 'done', 'already at home')
             return True
-        return self.execute(self.joint_plan(q_h), name, note_fn=note_fn)
+        plan = self.joint_plan(q_h)
+        if self.uf is not None:         # robot: after hand guiding the tool may be low and tilted
+            z_min = min(float((np.linalg.inv(b.T) @ np.append(p, 1.0))[2]) for p in plan.p)
+            if z_min < 0.040:
+                plan.fail(f'the way home passes {z_min * 1000:.0f} mm over the table (< 40 mm): '
+                          'raise the tool by hand first')
+        return self.execute(plan, name, note_fn=note_fn)
 
     # --- primitive P1 -------------------------------------------------------------
     def place(self, supply, cell, name=None):
@@ -544,10 +564,11 @@ class ChallengeNode(Node):
                             + ','.join(f'{v:.6f}' for v in p) + '\n')
         if meas:
             with open(base + '_meas.csv', 'w', encoding='utf-8') as f:
-                f.write('t,q1,q2,q3,q4,q5,q6,finger\n')
-                for t, q, fg in meas:
+                f.write('t,q1,q2,q3,q4,q5,q6,finger,e1,e2,e3,e4,e5,e6\n')
+                for t, q, fg, eff in meas:
                     finger = '' if fg is None else f'{fg:.6f}'
-                    f.write(f'{t:.4f},' + ','.join(f'{v:.6f}' for v in q) + f',{finger}\n')
+                    f.write(f'{t:.4f},' + ','.join(f'{v:.6f}' for v in q) + f',{finger},'
+                            + ','.join('' if eff is None else f'{e:.4f}' for e in (eff or [None] * 6)) + '\n')
         if self.uf is not None:          # controller codes of this command (T-08 d)
             st = self.uf.state
             calls = ' '.join(f'{n}:{r}' for n, _, r in self.uf.calls)
@@ -573,7 +594,7 @@ class ChallengeNode(Node):
             q_meas = ' '.join(f'{v:.3f}' for v in np.degrees(self.q)) if self.q is not None else ''
             sig = f'{plan.sigma_min:.4f}' if math.isfinite(plan.sigma_min) else ''
             mu = f'{plan.mu_min:.4f}' if math.isfinite(plan.mu_min) else ''
-            f.write(f'{stamp},{t_start:.3f},{t_end:.3f},{name},{outcome},{plan.duration:.2f},{sig},{mu},'
+            f.write(f'{stamp},{t_start:.3f},{t_end:.3f},{name},"{outcome}",{plan.duration:.2f},{sig},{mu},'
                     f'{plan.qdot_max:.3f},{q_end},{q_meas},"{reason}"\n')
 
 
@@ -634,6 +655,7 @@ def game_command(node, args):
             print(f'GAME OVER: {g.outcome_text()}')
             return 0
         code = robot_move(node, g, path)
+        node.settle()
         cycle = time.time() - t_in
         q = np.degrees(node.q) if node.q is not None else []
         print(f'PR-06 cycle time {cycle:.1f} s (input to home); home q (deg) '
@@ -684,7 +706,7 @@ def main(args=None):
             pass
         elif argv[0] == 'enable':                       # FR-08: the explicit re-enable after a stop
             code = 0 if node.enable() else 1
-        elif argv[0] != 'where' and not node.open_session():     # FR-01 before any motion; refused while stopped
+        elif argv[0] != 'where' and not node.open_session(force=argv[0] == 'session'):     # FR-01 before any motion; refused while stopped
             pass
         elif argv[0] == 'session':
             code = 0
@@ -701,6 +723,9 @@ def main(args=None):
             print(f'q (deg)        {np.round(np.degrees(node.q), 2).tolist()}')
             print(f'TCP link_base  {np.round(T[:3, 3], 4).tolist()} m')
             print(f'TCP board      {np.round(p_b, 4).tolist()} m')
+            code = 0
+        elif argv[0] == 'gripper' and argv[1:] == ['stop'] and node.uf is not None:
+            node.uf.gripper_stop()
             code = 0
         elif argv[0] == 'gripper' and len(argv) == 2 and argv[1] in ('open', 'close'):
             code = 0 if node.gripper(argv[1] == 'close') else 1

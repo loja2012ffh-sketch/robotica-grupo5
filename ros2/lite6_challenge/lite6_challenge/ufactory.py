@@ -17,6 +17,7 @@ import rclpy
 
 SERVO_MODE = 1          # the mode uf_robot_hardware streams joint positions in
 READY = 0               # set_state: ready to move
+CONTROLLER = 'lite6_traj_controller'
 
 
 class SessionError(RuntimeError):
@@ -75,9 +76,63 @@ class UFactory:
             return f'controller state {st.state} (4 stopped, 5 configuration changed)'
         return None
 
+    # --- trajectory controller ------------------------------------------------------
+    def _manager(self, name, srv, **fields):
+        cli = self.clients.get(name)
+        if cli is None:
+            cli = self.clients[name] = self.node.create_client(srv, f'/controller_manager/{name}')
+        if not cli.wait_for_service(timeout_sec=self.timeout):
+            raise SessionError(f'/controller_manager/{name} not available (lab real running?)')
+        future = cli.call_async(srv.Request(**fields))
+        rclpy.spin_until_future_complete(self.node, future, timeout_sec=self.timeout)
+        if not future.done():
+            raise SessionError(f'/controller_manager/{name}: no answer in {self.timeout:.0f} s')
+        return future.result()
+
+    def controller_active(self):
+        from controller_manager_msgs.srv import ListControllers
+        return any(c.name == CONTROLLER and c.state == 'active'
+                   for c in self._manager('list_controllers', ListControllers).controller)
+
+    def ensure_controller(self, settle=0.0):
+        """The driver deactivates the trajectory controller when it sees the robot leave the ready state
+        (setting up the session does that for an instant) and does not always reactivate it: a
+        trajectory sent then is ignored. Wait `settle` for the driver, then activate it if needed."""
+        from controller_manager_msgs.srv import SwitchController
+        end = time.monotonic() + settle
+        while time.monotonic() < end:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        if self.controller_active():
+            return
+        self._manager('switch_controller', SwitchController, activate_controllers=[CONTROLLER],
+                      strictness=SwitchController.Request.BEST_EFFORT)
+        end = time.monotonic() + 0.5
+        while time.monotonic() < end:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        if not self.controller_active():
+            raise SessionError(f'{CONTROLLER} is not active and could not be activated: restart lab real')
+        self.log(f'{CONTROLLER} was inactive: activated')
+
     # --- FR-01 ---------------------------------------------------------------------
-    def open(self):
-        """Safe session; raises SessionError (and nothing moves) if any step fails."""
+    def is_open(self):
+        """The safe session is already on: reduced mode, servo mode, ready, no error."""
+        from xarm_msgs.srv import GetInt16
+        end = time.monotonic() + 1.0
+        self.state = None
+        while self.state is None and time.monotonic() < end:
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        if self.state is None or self.fault() or self.state.mode != SERVO_MODE:
+            return False
+        return self.call('get_reduced_mode', GetInt16).data == 1
+
+    def open(self, force=False):
+        """Safe session; raises SessionError (and nothing moves) if any step fails.
+
+        If it is already on, it is checked and left alone (force: set up again)."""
+        if not force and self.is_open():
+            self.ensure_controller()
+            self.log('safe session already open: reduced mode on, servo mode, ready, controller active')
+            return 0.0
         from xarm_msgs.srv import (Call, GetInt16, SetFloat32, SetInt16, SetInt16ById,
                                    SetInt16List, SetTcpLoad)
         s = self.cfg['session']
@@ -111,17 +166,25 @@ class UFactory:
             problem = f'mode {self.state.mode}, expected {SERVO_MODE}'
         if problem:
             raise SessionError(f'not ready after the session: {problem}')
+        self.ensure_controller(settle=1.5)
         self.log(f'safe session open in {time.monotonic() - t0:.2f} s: reduced mode on '
                  f'({rm["max_joint_speed_deg_s"]} deg/s, {rm["max_tcp_speed_mm_s"]} mm/s, '
                  f'boundary {list(rm["tcp_boundary_mm"])} mm), servo mode, ready')
         return time.monotonic() - t0
 
     # --- gripper ------------------------------------------------------------------
-    def gripper(self, close):
-        """Open or close the Lite 6 gripper (pneumatic, no position feedback), then wait."""
+    def gripper(self, close, hold=False):
+        """Open or close the Lite 6 gripper (no position feedback) and wait. Its motor pushes until it
+        is told to stop: it is left on only to hold a mark (hold)."""
         from xarm_msgs.srv import Call
         self.call('close_lite6_gripper' if close else 'open_lite6_gripper', Call)
         end = time.monotonic() + float(self.cfg['gripper']['real_time'])
         while time.monotonic() < end:
             rclpy.spin_once(self.node, timeout_sec=0.05)
+        if not (close and hold):
+            self.call('stop_lite6_gripper', Call)
         return self.fault() is None
+
+    def gripper_stop(self):
+        from xarm_msgs.srv import Call
+        self.call('stop_lite6_gripper', Call)

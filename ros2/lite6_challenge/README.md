@@ -43,6 +43,7 @@ ros2 run lite6_challenge challenge home --ros-args -p use_sim_time:=true
    No ficheiro copiado:
    - `session.real: true`;
    - os três pontos `board.reference` (r1, r2, r3) medidos no tabuleiro real, em `link_base`, com `challenge where` (FR-02);
+   - `board.level: true` (plano do tabuleiro paralelo à base: ignora a inclinação falsa dos pontos tocados à mão);
    - `board.touch_above: 0.005` nos primeiros toques do T-01.
 2. Terminal 1, com os serviços da garra e do modo reduzido ligados:
 
@@ -170,8 +171,9 @@ Todos aceitam `--dir PASTA` e `--config FICHEIRO`.
 | T-08 b | `singular` | ABORT (FR-07) com μ < `mu_min`, casa |
 | T-08 c | paragem a meio de um `place`; depois `home` (recusado) e `enable` | `stopped in … s`, recusa até `enable` |
 
-A garra do Lite 6 real não dá posição dos dedos, por isso a pega vazia não se deteta como na simulação.
-Está pendente o teste no robô com o binário das juntas (`/joint_states` effort).
+A garra do Lite 6 real não dá posição dos dedos, por isso a pega vazia **não é detetada no robô** (só na simulação).
+Testado no robô em 22/12/2026, sem sinal útil: o esforço das juntas (`/joint_states`, 2 jogadas com e 2 sem peça) e as
+entradas da ferramenta (`get_tgpio_digital`, `get_tgpio_analog`) não distinguem a garra vazia da garra com peça.
 
 ## 6. Resultados em Gazebo (18/12/2026)
 

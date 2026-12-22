@@ -59,7 +59,8 @@ board:
   # Reference points touched with the TCP (FR-02): `board` their place in {B} (the far ends of
   # the grid lines, on top of the 4 mm bars), `base` the TCP read with `challenge where` there.
   # Simulation: the board centre is 0.24 m in front of the base, the table 6 mm under link_base.
-  # On the robot, replace every `base` with the touched values.
+  # On the robot, replace every `base` with the touched values and set level: true.
+  level: false        # true: board plane parallel to the base plane (ignores the tilt of hand-touched points)
   reference:
     r1: {board: [-0.090,  0.030, 0.004], base: [0.150,  0.030, -0.002]}
     r2: {board: [-0.090, -0.030, 0.004], base: [0.150, -0.030, -0.002]}

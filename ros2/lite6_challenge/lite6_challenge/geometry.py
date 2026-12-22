@@ -66,14 +66,21 @@ def tool_transform(cfg):
 
 
 # --- board frame (FR-02) -----------------------------------------------------
-def fit_frame(model_points, measured_points):
-    """Rigid transform T (Kabsch, least squares) with measured ~= T * model; >= 3 points."""
+def fit_frame(model_points, measured_points, level=False):
+    """Rigid transform T (Kabsch, least squares) with measured ~= T * model; >= 3 points.
+
+    level: the board plane is taken parallel to the base plane (rotation about z only). Points touched
+    by hand give the plane a false tilt of a few tenths of a degree, enough to make the wrist swing
+    where a vertical descent crosses q5 = 0."""
     A = np.asarray(model_points, dtype=float)
     B = np.asarray(measured_points, dtype=float)
     if len(A) < 3:
         raise ValueError('the board frame needs at least three reference points')
     ca, cb = A.mean(axis=0), B.mean(axis=0)
     H = (A - ca).T @ (B - cb)
+    if level:
+        H[2, :] = H[:, 2] = 0.0
+        H[2, 2] = 1.0
     U, _, Vt = np.linalg.svd(H)
     d = np.sign(np.linalg.det(Vt.T @ U.T))
     R = Vt.T @ np.diag([1.0, 1.0, d]) @ U.T
@@ -91,7 +98,7 @@ class Board:
         ref = b['reference']
         model = [r['board'] for r in ref.values()]
         measured = [r['base'] for r in ref.values()]
-        self.T, self.residual = fit_frame(model, measured)
+        self.T, self.residual = fit_frame(model, measured, bool(b.get('level', False)))
         self.supply = {name: np.array(xy, dtype=float) for name, xy in b['supply'].items()}
         # named points in {B} (x, y, z): the reference points and the check points of T-01
         self.points = {n: np.array(r['board'], dtype=float) for n, r in ref.items()}

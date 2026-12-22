@@ -6,6 +6,8 @@ ufactory_driver:
       open_lite6_gripper: true
       close_lite6_gripper: true
       stop_lite6_gripper: true
+      get_tgpio_digital: true
+      get_tgpio_analog: true
       get_state: true
       get_err_warn_code: true
       get_reduced_mode: true
