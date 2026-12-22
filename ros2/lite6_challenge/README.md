@@ -189,6 +189,25 @@ entradas da ferramenta (`get_tgpio_digital`, `get_tgpio_analog`) não distinguem
 - **PR-06 (`game turn`):** 32–40 s na simulação, com o Gazebo a 0,6–0,9× do tempo real.
 - **T-08 b:** abortado com μ 0,0297 < 0,03 (q5 4,9°); casa em 3,6 s.
 - **T-08 c:** parado dentro de uma amostra (simulação); `home` recusado até `enable`.
-  No robô (22/12/2026), com a peça na garra, durante a subida: `stopped in 0.024 s`, peça segura, `home` recusado,
-  `enable` e `putdown x3` feitos. Falta medir a paragem no transporte, à velocidade de pico.
+  No robô (22/12/2026), com a peça na garra: `stopped in 0.024 s` na subida e `stopped in 0.018 s` no transporte
+  a 50 mm/s (no máximo 1,2 mm depois da última amostra em movimento). Nas duas: peça segura, movimento recusado até
+  `enable`, `putdown x3` feito.
 - **Pega vazia:** GRASP FAILURE; casa 6,7 s depois.
+
+## 7. Resultados no robô (22/12/2026)
+
+Folha de papel com casas de cerca de 56 mm (o enunciado pede 60 mm); `v_peak` 50 mm/s.
+
+- **T-01: cumpre.** Erro nos cruzamentos k1..k4: 1,4 / 1,3 / 1,1 / 0,5 mm (limite 4 mm); r1..r3 tocados duas vezes.
+- **T-03:** 20 jogadas, 17 por cima de casas ocupadas, com peças cilíndricas iguais (sem distinção X/O).
+  - Colocações: 20/20 de pé, dentro da casa e sem tocar nas linhas.
+  - PR-03 cumpre: desvio 0,7 mm; inclinação 0,3°.
+  - PR-05 cumpre: 20/20 pegas; folga 33,9 mm (pelos ângulos; falta confirmar com régua); nenhuma vizinha deslocada
+    (observação do operador).
+  - **PR-01 não cumpre em todas:** 17 das 20 a menos de 5 mm do centro (15 a 17 conforme os parâmetros da câmara);
+    média 2,6 mm, máximo 6,5 mm. Medido por fotografia, com a escala das linhas da grelha. As três que falham vêm de
+    o1 e o3, que estavam desviados na direção em que a garra não centra a peça.
+- **T-05: cumpre.** 40 aproximações: 5,6 mm/s no máximo (+12 %); pico mínimo 104 % de `v_peak`.
+- **T-06: cumpre.** 11 jogadas seguidas em 3 jogos, sem falhas: ciclo 23,1 a 27,3 s, média 24,9 s (limite 30 s; alvo 12 s
+  não atingido, a metade da velocidade de pico). Casa atingida no arranque e após cada jogada; dispersão máxima 0,16°
+  por junta (limite 0,5°). Resultados: um empate e duas vitórias do robô.
